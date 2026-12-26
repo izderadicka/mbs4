@@ -11,6 +11,7 @@ use auth::{check_client_ip, check_token, IpFilter};
 use tools::McpTools;
 
 pub mod auth;
+mod reading;
 mod tools;
 
 pub fn router(state: AppState, tokens: McpTokenManager, ip_filter: IpFilter) -> Router {

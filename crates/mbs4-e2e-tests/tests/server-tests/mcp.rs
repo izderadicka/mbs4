@@ -97,6 +97,27 @@ impl Env {
         result["content"][0]["text"].as_str().unwrap().to_string()
     }
 
+    async fn upload_bytes(&self, file_name: &str, content: &[u8]) -> i64 {
+        let path = self.guard.path().join(file_name);
+        std::fs::write(&path, content).unwrap();
+        self.upload(path.to_str().unwrap(), file_name).await
+    }
+
+    async fn upload(&self, path: &str, file_name: &str) -> i64 {
+        let (client, url) = (&self.client, &self.base_url);
+        let extension = file_name.rsplit('.').next().unwrap();
+        create_format(client, url, extension, "application/test", extension)
+            .await
+            .unwrap();
+        let language = create_language(client, url, extension, &extension[..2])
+            .await
+            .unwrap();
+        upload_ebook_with_source(client, url, path, file_name, file_name, &[], language.id)
+            .await
+            .0
+            .id
+    }
+
     async fn search_ids(&self, query: &str) -> Vec<i64> {
         let result = self.call("search_ebooks", json!({"query": query})).await;
         let ebooks = result["ebooks"].as_array().unwrap();
@@ -241,7 +262,15 @@ async fn test_mcp_initialize_and_list_tools() {
     let tools = result["tools"].as_array().unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["get_ebook", "search_ebooks"]);
+    assert_eq!(
+        names,
+        [
+            "find_in_ebook",
+            "get_ebook",
+            "read_ebook_text",
+            "search_ebooks"
+        ]
+    );
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert!(!tool["description"].as_str().unwrap().is_empty());
@@ -342,5 +371,141 @@ async fn test_mcp_ebook_sources() {
         assert_eq!(sources[0]["id"], source.id);
         assert_eq!(sources[0]["format"], format);
         assert_eq!(sources[0]["size"], source.size);
+    }
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_read_whole_ebook() {
+    let env = Env::new("test_mcp_read_whole_ebook").await;
+    let id = env.upload(HOLMES, "Holmes.epub").await;
+    let expected = env.state.texts().ebook_text(id).await.unwrap().text;
+
+    let first = env.call("read_ebook_text", json!({"ebook_id": id})).await;
+    let total_chars = first["total_chars"].as_u64().unwrap() as usize;
+    assert_eq!(total_chars, expected.chars().count());
+    let outline = first["outline"].as_array().unwrap().clone();
+    let heading = outline
+        .iter()
+        .find(|h| h["title"] == "The Adventures of Sherlock Holmes")
+        .unwrap();
+    assert_eq!(heading["level"], 1);
+    let page = env
+        .call(
+            "read_ebook_text",
+            json!({"ebook_id": id, "offset": heading["offset"], "length": 100}),
+        )
+        .await;
+    assert!(
+        page["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("# The Adventures of Sherlock Holmes")
+    );
+    assert!(page["outline"].is_null());
+
+    let mut text = String::new();
+    let mut page = first;
+    loop {
+        let page_text = page["text"].as_str().unwrap();
+        assert!(page_text.chars().count() <= 50_000);
+        text.push_str(page_text);
+        let Some(offset) = page["next_offset"].as_u64() else {
+            break;
+        };
+        page = env
+            .call(
+                "read_ebook_text",
+                json!({"ebook_id": id, "offset": offset, "length": 1_000_000}),
+            )
+            .await;
+    }
+    assert_eq!(text, expected);
+
+    let error = env
+        .call_error(
+            "read_ebook_text",
+            json!({"ebook_id": id, "offset": total_chars}),
+        )
+        .await;
+    assert!(error.contains(&total_chars.to_string()));
+
+    let conversions: Value = env
+        .client
+        .get(env.url(&format!("api/ebook/{id}/conversion")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(conversions, json!([]));
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_find_in_ebook() {
+    let env = Env::new("test_mcp_find_in_ebook").await;
+    let id = env.upload(HOLMES, "Holmes.epub").await;
+
+    let phrase = "to sherlock holmes she is always the woman";
+    let result = env
+        .call("find_in_ebook", json!({"ebook_id": id, "phrase": phrase}))
+        .await;
+    assert_eq!(result["total_matches"], 1);
+    let passage = &result["passages"][0];
+    assert!(
+        passage["text"]
+            .as_str()
+            .unwrap()
+            .contains("I have seldom heard him")
+    );
+    let page = env
+        .call(
+            "read_ebook_text",
+            json!({"ebook_id": id, "offset": passage["offset"]}),
+        )
+        .await;
+    assert!(
+        page["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("To Sherlock Holmes she is always")
+    );
+
+    let result = env
+        .call(
+            "find_in_ebook",
+            json!({"ebook_id": id, "phrase": "Watson", "limit": 2}),
+        )
+        .await;
+    assert!(result["total_matches"].as_u64().unwrap() > 50);
+    assert_eq!(result["passages"].as_array().unwrap().len(), 2);
+
+    let result = env
+        .call("find_in_ebook", json!({"ebook_id": id, "phrase": "Poirot"}))
+        .await;
+    assert_eq!(result, json!({"total_matches": 0, "passages": []}));
+    let error = env
+        .call_error("find_in_ebook", json!({"ebook_id": id, "phrase": " "}))
+        .await;
+    assert_eq!(error, "Phrase is empty");
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_ebooks_without_text() {
+    let env = Env::new("test_mcp_ebooks_without_text").await;
+    let scan = env.upload_bytes("scan.djvu", b"scanned pages").await;
+    let corrupt = env.upload_bytes("corrupt.epub", b"not an epub").await;
+    for (id, expected) in [
+        (scan, "No text can be extracted from this ebook"),
+        (corrupt, "Extraction of text from this ebook failed"),
+        (999_999, "Ebook not found"),
+    ] {
+        let read = json!({"ebook_id": id});
+        assert_eq!(env.call_error("read_ebook_text", read).await, expected);
+        let find = json!({"ebook_id": id, "phrase": "page"});
+        assert_eq!(env.call_error("find_in_ebook", find).await, expected);
     }
 }

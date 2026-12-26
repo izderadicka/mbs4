@@ -26,6 +26,8 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 | `get_ebook_download_link` | `ebook_id`, `kind` = `text` (default) or `original` | signed URL valid 15 minutes, file name, size; usable with plain `curl` |
 
 - Offsets count Unicode characters, not bytes. Page ends prefer a paragraph break.
+- The outline has at most 200 headings; if there are more, the deepest levels are left out.
+- Phrase search ignores case, Markdown emphasis and escapes, soft hyphens, and kinds of quotes, dashes and whitespace. Extracted texts are full of them, and an agent types plain characters. Accents matter.
 - Books with only DjVu sources (3,849 in the test database) return a clear "no text available" error. `original` still works for them.
 - If extraction takes over 45 s, the tool answers "still being prepared, try again shortly" while the work continues in the background.
 - Search advice goes into the server instructions and tool description: every word must match; `*` after a word matches its beginning (`nadac* asimov`), which suits inflected Czech words; prefer title words plus author surname; omit years; retry with the original or translated title.
@@ -72,18 +74,17 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
   - Chooses the source with the existing `pick_best_source`.
   - Runs each extraction in its own task, so a dropped request does not lose the work. Parallel calls for the same source wait for the same task and get its result, including a failure, so retries do not queue up more conversions.
   - `.txt` sources skip Calibre: UTF-8 if valid, otherwise windows-1250 (`encoding_rs`). Calibre's current path always assumes windows-1250, which garbles UTF-8 files.
-  - Pure helpers (with the tools that use them): slicing by characters, Markdown heading outline (max 200 entries), case-insensitive phrase search.
 - Delete the cached text, best effort, wherever a source is changed or deleted: REST source update and delete, ebook delete, CLI `cleanup`. The database is changed first, then the text is deleted. An extraction writes its text first, then checks that the source is unchanged. So whichever comes last removes a stale text, without locks. This stays compiled without the feature, so old files are still cleaned up.
 
 **5. MCP module: new `crates/mbs4-app/src/mcp/`**
-- `mod.rs` (service and router), `tools.rs` (handlers and DTOs), `auth.rs` (token layer and IP limits), `download.rs` (signed links, served by the existing `store::download::download_file` as an attachment).
+- `mod.rs` (service and router), `tools.rs` (handlers and DTOs), `reading.rs` (pure functions over the text: slicing by characters, Markdown heading outline, phrase search), `auth.rs` (token layer and IP limits), `download.rs` (signed links, served by the existing `store::download::download_file` as an attachment).
 - `rmcp` 3.17 with `server`, `macros`, `transport-streamable-http-server`; `with_legacy_session_mode(false)`, `with_json_response(true)`, `NeverSessionManager`, cancellation from `state.shutdown_signal()`.
 - Search uses `state.search()`, then `EbookRepository::get` for language, skipping stale index entries.
 - `ApiError` becomes a short tool error without internal details; the details are logged.
 
 **6. Feature and wiring**
 - Cargo feature `mcp` in `mbs4-app`, `mbs4-server` and `mbs4-cli`, with `rmcp`, `ipnet` and `encoding_rs` optional. On by default in server and CLI, like `openapi` and `observability`. It gates the routes, options, CLI command and text extraction.
-- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. Return 404 for the paths where MCP clients look for OAuth (`/.well-known/oauth-*`, `/.well-known/openid-configuration`): with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
+- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. The root paths are set here, `mbs4-app` defines only paths relative to them. Return 404 for the paths where MCP clients look for OAuth (`/.well-known/oauth-*`, `/.well-known/openid-configuration`): with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
 - `.github/workflows/rust.yml`: add a check of server and CLI built without `mcp`.
 - `README.md`: MCP section with building without it, token creation, IP limits behind nginx-proxy, and `claude mcp add --transport http mbs4 https://host/mcp --header "Authorization: Bearer mbs4_mcp_…"`.
 
@@ -97,7 +98,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 | 2 | Text extraction and cache, plus the `mcp` feature flag and CI check | yes |
 | 3 | MCP tokens, `mcp-secret`, `create-mcp-token` | yes |
 | 4 | `/mcp` endpoint with token layer, IP limits, `search_ebooks`, `get_ebook` | yes |
-| 5 | `read_ebook_text`, `find_in_ebook` | |
+| 5 | `read_ebook_text`, `find_in_ebook` | yes |
 | 6 | Signed download links, README | |
 
 For each PR:
