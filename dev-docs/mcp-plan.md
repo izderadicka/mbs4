@@ -44,7 +44,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 **Client IP limits (new server options)**
 - The server runs behind nginx, so the client address comes from `X-Forwarded-For`. nginx appends the address it really saw, so the **right-most** entry is used; entries to its left come from the client and can be forged.
 - `--mcp-allowed-ips` / `MBS4_MCP_ALLOWED_IPS`: comma-separated addresses or CIDR ranges. Empty means no restriction. Applies to `/mcp` and to download links; others get 403.
-- `--mcp-trusted-proxies` / `MBS4_MCP_TRUSTED_PROXIES`: the header is used only when the connection comes from one of these. Default is loopback and private ranges, so nginx on the Docker network works without configuration. Any other connection is judged by its own address.
+- `--mcp-trusted-proxies` / `MBS4_MCP_TRUSTED_PROXIES`: the header is used only when the connection comes from one of these. Default is loopback and private ranges, so nginx on the Docker network works without configuration. Any other connection is judged by its own address. If the right-most entry from a trusted proxy is not an address, the request is refused.
 - Assumes one proxy in front, as in `docker-compose-template.yml`.
 - The existing `client_ip` in `auth/mod.rs` is not reused, because it takes the left-most entry.
 
@@ -83,7 +83,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 
 **6. Feature and wiring**
 - Cargo feature `mcp` in `mbs4-app`, `mbs4-server` and `mbs4-cli`, with `rmcp`, `ipnet` and `encoding_rs` optional. On by default in server and CLI, like `openapi` and `observability`. It gates the routes, options, CLI command and text extraction.
-- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. Return 404 for `/.well-known/oauth-*`: with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
+- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. Return 404 for the paths where MCP clients look for OAuth (`/.well-known/oauth-*`, `/.well-known/openid-configuration`): with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
 - `.github/workflows/rust.yml`: add a check of server and CLI built without `mcp`.
 - `README.md`: MCP section with building without it, token creation, IP limits behind nginx-proxy, and `claude mcp add --transport http mbs4 https://host/mcp --header "Authorization: Bearer mbs4_mcp_…"`.
 
@@ -96,7 +96,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 | 1 | This document; search: correct handling of `*` | yes |
 | 2 | Text extraction and cache, plus the `mcp` feature flag and CI check | yes |
 | 3 | MCP tokens, `mcp-secret`, `create-mcp-token` | yes |
-| 4 | `/mcp` endpoint with token layer, IP limits, `search_ebooks`, `get_ebook` | |
+| 4 | `/mcp` endpoint with token layer, IP limits, `search_ebooks`, `get_ebook` | yes |
 | 5 | `read_ebook_text`, `find_in_ebook` | |
 | 6 | Signed download links, README | |
 

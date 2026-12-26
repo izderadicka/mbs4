@@ -50,12 +50,18 @@ uuid = { workspace = true }
 num_cpus = "1.17.0"
 tempfile = { workspace = true }
 encoding_rs = { version = "0.8.35", optional = true }
+ipnet = { version = "2.11.0", optional = true }
+rmcp = { version = "3.17.0", default-features = false, features = [
+    "macros",
+    "server",
+    "transport-streamable-http-server",
+], optional = true }
 zip = { version = "3", default-features = false, features = ["deflate", "time"] }
 
 
 [features]
 openapi = ["utoipa", "mbs4-dal/openapi", "mbs4-search/openapi"]
-mcp = ["dep:encoding_rs"]
+mcp = ["dep:encoding_rs", "dep:ipnet", "dep:rmcp"]
 legacy-file-hash = ["mbs4-store/legacy-file-hash"]
 
 [dev-dependencies]
