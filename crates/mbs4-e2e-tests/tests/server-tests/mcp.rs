@@ -214,25 +214,20 @@ async fn test_mcp_accepts_public_host_name() {
 
 #[tokio::test]
 #[traced_test]
-async fn test_oauth_discovery_is_not_answered_by_static_files() {
+async fn test_mcp_oauth_discovery_is_not_answered_by_static_files() {
     let static_dir = tempfile::tempdir().unwrap();
     std::fs::write(static_dir.path().join("index.html"), "app").unwrap();
     let env = Env::with_config(
-        "test_oauth_discovery_is_not_answered_by_static_files",
+        "test_mcp_oauth_discovery_is_not_answered_by_static_files",
         |args| args.static_dir = Some(static_dir.path().to_path_buf()),
     )
     .await;
     let get = |path: &str| Client::new().get(env.url(path));
     assert_eq!(status(get("some/page")).await, StatusCode::OK);
-    for path in [
-        ".well-known/oauth-protected-resource",
-        ".well-known/oauth-protected-resource/mcp",
-        ".well-known/oauth-authorization-server",
-        ".well-known/openid-configuration",
-        "mcp/.well-known/openid-configuration",
-    ] {
-        assert_eq!(status(get(path)).await, StatusCode::NOT_FOUND, "{path}");
-    }
+    assert_eq!(
+        status(get("mcp/.well-known/openid-configuration")).await,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]

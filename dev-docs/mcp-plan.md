@@ -80,11 +80,11 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 - `mod.rs` (service and router), `tools.rs` (handlers and DTOs), `reading.rs` (pure functions over the text: slicing by characters, Markdown heading outline, phrase search), `auth.rs` (token layer and IP limits), `download.rs` (signed links, served by the existing `store::download::download_file` as an attachment).
 - `rmcp` 3.17 with `server`, `macros`, `transport-streamable-http-server`; `with_legacy_session_mode(false)`, `with_json_response(true)`, `NeverSessionManager`, cancellation from `state.shutdown_signal()`.
 - Search uses `state.search()`, then `EbookRepository::get` for language, skipping stale index entries.
-- `ApiError` becomes a short tool error without internal details; the details are logged.
+- Tools return `ToolError` (`error.rs`), which the agent gets as a short message without internal details; the details are logged.
 
 **6. Feature and wiring**
 - Cargo feature `mcp` in `mbs4-app`, `mbs4-server` and `mbs4-cli`, with `rmcp`, `ipnet` and `encoding_rs` optional. On by default in server and CLI, like `openapi` and `observability`. It gates the routes, options, CLI command and text extraction.
-- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. The root paths are set here, `mbs4-app` defines only paths relative to them. Return 404 for the paths where MCP clients look for OAuth (`/.well-known/oauth-*`, `/.well-known/openid-configuration`): with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
+- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. The root paths are set here, `mbs4-app` defines only paths relative to them. Return 404 for OAuth discovery paths (`/.well-known/oauth-*`, `/.well-known/openid-configuration`), also in a build without `mcp`, and for `/mcp/.well-known/*`: with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
 - `.github/workflows/rust.yml`: add a check of server and CLI built without `mcp`.
 - `README.md`: MCP section with building without it, token creation, IP limits behind nginx-proxy, and `claude mcp add --transport http mbs4 https://host/mcp --header "Authorization: Bearer mbs4_mcp_…"`.
 
