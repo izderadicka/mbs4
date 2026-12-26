@@ -10,6 +10,8 @@ pub enum Error {
     JwtError(#[from] JwtError),
     #[error("Token retrieve token error: {0}: {1:?}")]
     TrTokenError(&'static str, #[source] Option<GenericError>),
+    #[error("MCP token error: {0}")]
+    McpTokenError(&'static str),
     #[error("OIDC claim validation error: {0}")]
     OidcClaimError(#[from] openidconnect::ClaimsVerificationError),
     #[error("Missing key for claim")]

@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::Path};
+use std::net::SocketAddr;
 
 use crate::config::ServerConfig;
 use crate::error::Result;
@@ -8,8 +8,8 @@ use axum::{response::IntoResponse, routing::get, Router};
 use mbs4_app::auth::{auth_router, token::TokenLayer};
 use mbs4_app::search::Search;
 use mbs4_app::state::{AppConfig, AppState};
-use mbs4_auth::config::OIDCConfig;
-use tokio::{fs, io::AsyncWriteExt as _, task::spawn_blocking};
+use mbs4_auth::{config::OIDCConfig, secret::load_or_create_secret};
+use tokio::task::spawn_blocking;
 use tower::ServiceBuilder;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -286,8 +286,7 @@ pub async fn build_state(config: &ServerConfig) -> Result<(AppState, Observabili
 
     // Its OK here to block, as it's short and called only on init;
 
-    let secret = read_secret(&data_dir).await?;
-    assert!(secret.len() == 64);
+    let secret = load_or_create_secret(&data_dir.join("secret"))?;
     let tokens =
         mbs4_auth::token::TokenManager::new(&secret[0..32], &secret[32..], config.token_validity);
     let search = Search::new(
@@ -307,35 +306,4 @@ pub async fn build_state(config: &ServerConfig) -> Result<(AppState, Observabili
     )
     .await?;
     Ok((state, observability))
-}
-
-async fn read_secret(data_dir: &Path) -> Result<Vec<u8>, std::io::Error> {
-    let secret_file = data_dir.join("secret");
-
-    let secret = if fs::try_exists(&secret_file).await? {
-        fs::read(&secret_file).await?
-    } else {
-        let random_bytes = rand::random::<[u8; 64]>();
-        #[cfg(unix)]
-        let mut file = {
-            use std::fs::OpenOptions;
-            use std::os::unix::fs::OpenOptionsExt;
-            {
-                // Make sure the file is only accessible by the current user
-                let _f = OpenOptions::new()
-                    .mode(0o600)
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&secret_file)?;
-            }
-            fs::File::options().write(true).open(&secret_file).await?
-        };
-        #[cfg(not(unix))]
-        let mut file = fs::File::create(&secret_file).await?;
-
-        file.write_all(&random_bytes).await?;
-        random_bytes.as_ref().to_vec()
-    };
-    Ok(secret)
 }

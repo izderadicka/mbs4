@@ -31,6 +31,13 @@ serde_json = { workspace = true }
 reqwest-eventsource = "0.6.0"
 futures = { workspace = true }
 sqlx = { workspace = true }
+mbs4-auth = { path = "../mbs4-auth", optional = true }
+humantime = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [features]
+default = ["mcp"]
+mcp = ["dep:mbs4-auth", "dep:humantime"]
 legacy-file-hash = ["mbs4-store/legacy-file-hash", "mbs4-app/legacy-file-hash"]

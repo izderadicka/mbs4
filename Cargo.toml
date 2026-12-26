@@ -27,6 +27,7 @@ tower = { version = "0.5.3" }
 garde = { version = "0.22.1" }
 tempfile = { version = "3.24.0" }
 rand = { version = "0.9.2" }
+humantime = { version = "2.3.0" }
 utoipa = { version = "5.4.0" }
 sqlx = { version = "0.8.6", features = ["runtime-tokio", "sqlite", "time"] }
 tokio-util = { version = "0.7.18", features = ["io"] }
