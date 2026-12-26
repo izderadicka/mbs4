@@ -153,7 +153,7 @@ fn normalize(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     let mut after_space = false;
     text.chars()
         .enumerate()
-        .filter(|(_, c)| !matches!(c, '*' | '\\' | '\u{ad}'))
+        .filter(|(_, c)| !matches!(c, '*' | '_' | '\\' | '\u{ad}'))
         .filter(move |(_, c)| {
             let repeated = after_space && c.is_whitespace();
             after_space = c.is_whitespace();
@@ -259,6 +259,11 @@ mod tests {
         assert_eq!(found("řekl: „To je *ono*…“", "\"to je ono...\""), [6]);
         assert_eq!(found("It’s well—known\\!", "it's well-known!"), [0]);
         assert_eq!(found("k\u{a0}ne\u{ad}vi\n\n  děl", "k nevi děl"), [0]);
+        assert_eq!(
+            found("an _important_ __passage__", "an important passage"),
+            [0]
+        );
+        assert_eq!(found("use snake_case", "snake_case"), [4]);
         assert_eq!(found("aaaa", "aa"), [0, 2]);
         assert!(found("Ďábel", "dabel").is_empty());
         assert!(found("a", "abc").is_empty());
