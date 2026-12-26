@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use mbs4_app::state::AppState;
-use mbs4_auth::mcp::McpTokenManager;
+use mbs4_auth::mcp::{DownloadKind, McpTokenManager};
 use mbs4_e2e_tests::{
     ConfigGuard, TestUser, launch_env, prepare_env,
     rest::{
@@ -262,6 +262,7 @@ async fn test_mcp_initialize_and_list_tools() {
         [
             "find_in_ebook",
             "get_ebook",
+            "get_ebook_download_link",
             "read_ebook_text",
             "search_ebooks"
         ]
@@ -502,5 +503,138 @@ async fn test_mcp_ebooks_without_text() {
         assert_eq!(env.call_error("read_ebook_text", read).await, expected);
         let find = json!({"ebook_id": id, "phrase": "page"});
         assert_eq!(env.call_error("find_in_ebook", find).await, expected);
+        let link = json!({"ebook_id": id, "kind": "text"});
+        assert_eq!(
+            env.call_error("get_ebook_download_link", link).await,
+            expected
+        );
     }
+}
+
+/// Follows a link without any authentication
+async fn download(link: &Value) -> Vec<u8> {
+    let response = reqwest::get(link["url"].as_str().unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-disposition"],
+        format!(
+            "attachment; filename=\"{}\"",
+            link["file_name"].as_str().unwrap()
+        )
+    );
+    let content = response.bytes().await.unwrap().to_vec();
+    assert_eq!(link["size"], content.len());
+    content
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_download_text_and_original() {
+    let env = Env::new("test_mcp_download_text_and_original").await;
+    let id = env.upload(HOLMES, "Holmes.epub").await;
+    let get_link = async |arguments| env.call("get_ebook_download_link", arguments).await;
+
+    let link = get_link(json!({"ebook_id": id})).await;
+    assert!(
+        link["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(env.url("mcp-download/").as_str())
+    );
+    assert!(link["file_name"].as_str().unwrap().ends_with(".md"));
+    let text = env.state.texts().ebook_text(id).await.unwrap().text;
+    assert_eq!(download(&link).await, text.as_bytes());
+
+    let link = get_link(json!({"ebook_id": id, "kind": "original"})).await;
+    assert!(link["file_name"].as_str().unwrap().ends_with(".epub"));
+    assert_eq!(download(&link).await, std::fs::read(HOLMES).unwrap());
+
+    let scan = env.upload_bytes("scan.djvu", b"scanned pages").await;
+    let link = get_link(json!({"ebook_id": scan, "kind": "original"})).await;
+    assert_eq!(download(&link).await, b"scanned pages");
+
+    let detail = env.call("get_ebook", json!({"ebook_id": scan})).await;
+    let source_id = &detail["sources"][0]["id"];
+    let chosen = json!({"ebook_id": scan, "kind": "original", "source_id": source_id});
+    assert_eq!(download(&get_link(chosen).await).await, b"scanned pages");
+    for (arguments, expected) in [
+        (
+            json!({"ebook_id": id, "kind": "original", "source_id": source_id}),
+            "Ebook has no source with this id",
+        ),
+        (
+            json!({"ebook_id": scan, "source_id": source_id}),
+            "source_id can be used only with kind original",
+        ),
+        (
+            json!({"ebook_id": 999_999, "kind": "original"}),
+            "Ebook not found",
+        ),
+    ] {
+        let error = env.call_error("get_ebook_download_link", arguments).await;
+        assert_eq!(error, expected);
+    }
+
+    let deleted = env
+        .client
+        .delete(env.url(&format!("api/ebook/{scan}")))
+        .send()
+        .await
+        .unwrap();
+    assert!(deleted.status().is_success());
+    let request = Client::new().get(link["url"].as_str().unwrap());
+    assert_eq!(status(request).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_download_refuses_other_tokens() {
+    let env = Env::new("test_mcp_download_refuses_other_tokens").await;
+    let id = env.upload_bytes("notes.txt", b"some notes").await;
+    let link = env
+        .call("get_ebook_download_link", json!({"ebook_id": id}))
+        .await;
+    assert_eq!(download(&link).await, b"some notes");
+
+    let url = link["url"].as_str().unwrap();
+    let token = url.rsplit('/').next().unwrap();
+    let (header, rest) = token.split_once('.').unwrap();
+    let (_, signature) = rest.split_once('.').unwrap();
+    let other_link = McpTokenManager::new(&[7; 64])
+        .issue_download(1, DownloadKind::Original)
+        .unwrap();
+    let other_claim = other_link.split('.').nth(1).unwrap();
+    let mcp_jwt = env.mcp_token.strip_prefix("mbs4_mcp_").unwrap();
+    for token in [
+        "garbage",
+        &other_link,
+        &format!("{header}.{other_claim}.{signature}"),
+        &env.mcp_token,
+        mcp_jwt,
+        &user_token(&env.state).unwrap(),
+    ] {
+        let request = env.client.get(env.url(&format!("mcp-download/{token}")));
+        assert_eq!(status(request).await, StatusCode::FORBIDDEN, "{token}");
+    }
+    let request = env.list_tools().bearer_auth(token);
+    assert_eq!(status(request).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_download_client_ip_limits() {
+    let env = Env::with_config("test_mcp_download_client_ip_limits", |args| {
+        args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+    })
+    .await;
+    // Unknown source, so only an allowed client gets to 404
+    let token = McpTokenManager::from_data_dir(env.guard.path())
+        .unwrap()
+        .issue_download(999_999, DownloadKind::Text)
+        .unwrap();
+    let request = || Client::new().get(env.url(&format!("mcp-download/{token}")));
+    let allowed = request().header("X-Forwarded-For", "192.168.1.5");
+    assert_eq!(status(allowed).await, StatusCode::NOT_FOUND);
+    let refused = request().header("X-Forwarded-For", "8.8.8.8");
+    assert_eq!(status(refused).await, StatusCode::FORBIDDEN);
 }

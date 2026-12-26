@@ -16,6 +16,10 @@ pub(super) enum ToolError {
     TextInProgress,
     #[error("Extraction of text from this ebook failed")]
     TextFailed,
+    #[error("Ebook has no files")]
+    NoFiles,
+    #[error("Ebook has no source with this id")]
+    SourceNotFound,
     #[error("Internal error")]
     Internal(#[source] anyhow::Error),
 }
