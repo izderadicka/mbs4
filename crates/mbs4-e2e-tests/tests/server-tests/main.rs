@@ -1,5 +1,6 @@
 mod batch_convert;
 mod bookshelf;
+mod ebook_text;
 mod events_replay;
 mod observability_metrics;
 mod rest_author;

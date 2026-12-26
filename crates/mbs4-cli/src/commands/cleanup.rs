@@ -5,7 +5,10 @@ use std::{
 
 use clap::{ArgGroup, Args, Parser};
 use mbs4_dal::source::{Source, SourceRepository, UpdateSource};
-use mbs4_store::{error::StoreError, file_store::FileStore, Store as _, StorePrefix, ValidPath};
+use mbs4_store::{
+    delete_cached_text, error::StoreError, file_store::FileStore, Store as _, StorePrefix,
+    ValidPath,
+};
 use mbs4_types::config::BackendConfig;
 use tokio::fs;
 use tracing::{debug, error, info, warn};
@@ -241,6 +244,7 @@ impl SourceCleaner<'_> {
                 }
                 match self.repo.delete(source.id).await {
                     Ok(()) => {
+                        delete_cached_text(self.store, source.id).await;
                         info!(
                             "Deleted duplicate source id={} location={location:?} (keeping id={keeper_id})",
                             source.id
@@ -389,6 +393,7 @@ impl SourceCleaner<'_> {
         }
         match self.repo.delete(source.id).await {
             Ok(()) => {
+                delete_cached_text(self.store, source.id).await;
                 debug!("Deleted source id={} (file missing)", source.id);
                 c.deleted += 1;
             }
@@ -410,6 +415,7 @@ impl SourceCleaner<'_> {
             c.updated += 1;
             return;
         }
+        let content_changed = new_hash != source.hash;
         let payload = UpdateSource {
             id: source.id,
             version: source.version,
@@ -421,7 +427,12 @@ impl SourceCleaner<'_> {
             quality: source.quality,
         };
         match self.repo.update(source.id, payload).await {
-            Ok(_) => c.updated += 1,
+            Ok(_) => {
+                c.updated += 1;
+                if content_changed {
+                    delete_cached_text(self.store, source.id).await;
+                }
+            }
             Err(e) => {
                 warn!("Failed to update source id={}: {}", source.id, e);
                 c.errors += 1;

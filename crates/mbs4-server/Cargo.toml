@@ -47,7 +47,7 @@ utoipa-swagger-ui = { version = "9.0.2", default-features = false, features = [
 ], optional = true }
 
 [features]
-default = ["openapi", "observability"]
+default = ["openapi", "observability", "mcp"]
 observability = [
     "opentelemetry",
     "opentelemetry_sdk",
@@ -60,4 +60,5 @@ openapi = [
     "mbs4-dal/openapi",
     "mbs4-app/openapi",
 ]
+mcp = ["mbs4-app/mcp"]
 legacy-file-hash = ["mbs4-app/legacy-file-hash"]

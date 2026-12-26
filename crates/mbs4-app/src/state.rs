@@ -3,6 +3,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+#[cfg(feature = "mcp")]
+use crate::ebook_format::text::TextExtractor;
 use crate::{
     auth::rate_limit::LoginRateLimiter,
     ebook_format::convertor::{ConversionObserver, Convertor},
@@ -42,6 +44,8 @@ impl AppState {
             conversion_observer,
         )
         .await?;
+        #[cfg(feature = "mcp")]
+        let texts = TextExtractor::new(pool.clone(), store.clone(), convertor.clone());
         Ok(AppState {
             state: Arc::new(AppStateInner {
                 shutdown,
@@ -50,6 +54,8 @@ impl AppState {
                 app_config,
                 pool,
                 store,
+                #[cfg(feature = "mcp")]
+                texts,
                 tokens,
                 search,
                 events,
@@ -101,6 +107,11 @@ impl AppState {
         &self.state.store
     }
 
+    #[cfg(feature = "mcp")]
+    pub fn texts(&self) -> &TextExtractor {
+        &self.state.texts
+    }
+
     pub fn tokens(&self) -> &TokenManager {
         &self.state.tokens
     }
@@ -128,6 +139,8 @@ struct AppStateInner {
     app_config: AppConfig,
     tokens: TokenManager,
     store: FileStore,
+    #[cfg(feature = "mcp")]
+    texts: TextExtractor,
     #[allow(dead_code)]
     state: RwLock<AppStateVolatile>,
     search: Search,
