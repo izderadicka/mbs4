@@ -2,6 +2,8 @@ pub mod auth;
 pub mod ebook_format;
 pub mod error;
 pub mod events;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod rest_api;
 pub mod search;
 pub mod state;

@@ -1,0 +1,346 @@
+use std::time::Duration;
+
+use mbs4_app::state::AppState;
+use mbs4_auth::mcp::McpTokenManager;
+use mbs4_e2e_tests::{
+    ConfigGuard, TestUser, launch_env, prepare_env,
+    rest::{
+        create_author, create_ebook, create_format, create_genre, create_language, create_series,
+        upload_ebook_with_source,
+    },
+    user_token,
+};
+use mbs4_server::config::ServerConfig;
+use reqwest::{Client, RequestBuilder, StatusCode, Url};
+use serde_json::{Value, json};
+use tracing_test::traced_test;
+
+const HOLMES: &str = "../../test-data/samples/Holmes.epub";
+const HOUR: Duration = Duration::from_secs(3600);
+
+struct Env {
+    /// Logged in as admin
+    client: Client,
+    state: AppState,
+    base_url: Url,
+    mcp_token: String,
+    guard: ConfigGuard,
+}
+
+impl Env {
+    async fn new(test_name: &str) -> Self {
+        Self::with_config(test_name, |_| {}).await
+    }
+
+    async fn with_config(test_name: &str, configure: impl FnOnce(&mut ServerConfig)) -> Self {
+        let (mut args, mut guard) = prepare_env(test_name).await.unwrap();
+        configure(&mut args);
+        let base_url = args.base_url.clone();
+        // Token created before the first start of the server must work
+        let mcp_token = McpTokenManager::from_data_dir(guard.path())
+            .unwrap()
+            .issue("test", HOUR)
+            .unwrap();
+        let (client, state) = launch_env(args, TestUser::Admin, &mut guard).await.unwrap();
+        Self {
+            client,
+            state,
+            base_url,
+            mcp_token,
+            guard,
+        }
+    }
+
+    fn url(&self, path: &str) -> Url {
+        self.base_url.join(path).unwrap()
+    }
+
+    /// Request without any authentication
+    fn mcp_request(&self, method: &str, params: Value) -> RequestBuilder {
+        Client::new()
+            .post(self.url("mcp"))
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+    }
+
+    fn list_tools(&self) -> RequestBuilder {
+        self.mcp_request("tools/list", json!({}))
+    }
+
+    async fn mcp(&self, method: &str, params: Value) -> Value {
+        let response = self
+            .mcp_request(method, params)
+            .bearer_auth(&self.mcp_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/json");
+        let body: Value = response.json().await.unwrap();
+        assert!(body["error"].is_null(), "{body}");
+        body["result"].clone()
+    }
+
+    async fn call(&self, tool: &str, arguments: Value) -> Value {
+        let result = self
+            .mcp("tools/call", json!({"name": tool, "arguments": arguments}))
+            .await;
+        assert_ne!(result["isError"], true, "{result}");
+        result["structuredContent"].clone()
+    }
+
+    async fn call_error(&self, tool: &str, arguments: Value) -> String {
+        let result = self
+            .mcp("tools/call", json!({"name": tool, "arguments": arguments}))
+            .await;
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    async fn search_ids(&self, query: &str) -> Vec<i64> {
+        let result = self.call("search_ebooks", json!({"query": query})).await;
+        let ebooks = result["ebooks"].as_array().unwrap();
+        ebooks.iter().map(|e| e["id"].as_i64().unwrap()).collect()
+    }
+
+    async fn wait_until_indexed(&self, query: &str, count: usize) {
+        for _ in 0..100 {
+            if self.search_ids(query).await.len() == count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{count} ebooks not found for {query}");
+    }
+}
+
+async fn status(request: RequestBuilder) -> StatusCode {
+    request.send().await.unwrap().status()
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_accepts_only_mcp_token_in_header() {
+    let env = Env::new("test_mcp_accepts_only_mcp_token_in_header").await;
+
+    let response = env.list_tools().send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers()["www-authenticate"], "Bearer");
+
+    let login_token = user_token(&env.state).unwrap();
+    for request in [
+        env.list_tools().bearer_auth(&login_token),
+        env.list_tools()
+            .header("Cookie", format!("mbs4_token={login_token}")),
+        env.list_tools()
+            .header("Cookie", format!("mbs4_token={}", env.mcp_token)),
+        env.list_tools().bearer_auth("mbs4_mcp_garbage"),
+    ] {
+        assert_eq!(status(request).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        status(env.list_tools().bearer_auth(&env.mcp_token)).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_rest_api_refuses_mcp_token() {
+    let env = Env::new("test_rest_api_refuses_mcp_token").await;
+    for path in ["api/ebook", "search?query=holmes", "users"] {
+        let request = Client::new().get(env.url(path)).bearer_auth(&env.mcp_token);
+        assert_eq!(status(request).await, StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_client_ip_limits() {
+    let env = Env::with_config("test_mcp_client_ip_limits", |args| {
+        args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+    })
+    .await;
+    let request = |forwarded: &str| {
+        env.list_tools()
+            .bearer_auth(&env.mcp_token)
+            .header("X-Forwarded-For", forwarded)
+    };
+    assert_eq!(status(request("192.168.1.5")).await, StatusCode::OK);
+    assert_eq!(
+        status(request("192.168.1.5, 8.8.8.8")).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status(env.list_tools().bearer_auth(&env.mcp_token)).await,
+        StatusCode::FORBIDDEN
+    );
+    // Rest of the server is not limited
+    let health = Client::new().get(env.url("health"));
+    assert_eq!(status(health).await, StatusCode::OK);
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_accepts_public_host_name() {
+    let env = Env::new("test_mcp_accepts_public_host_name").await;
+    let request = env
+        .list_tools()
+        .bearer_auth(&env.mcp_token)
+        .header("Host", "books.example.com");
+    assert_eq!(status(request).await, StatusCode::OK);
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_oauth_discovery_is_not_answered_by_static_files() {
+    let static_dir = tempfile::tempdir().unwrap();
+    std::fs::write(static_dir.path().join("index.html"), "app").unwrap();
+    let env = Env::with_config(
+        "test_oauth_discovery_is_not_answered_by_static_files",
+        |args| args.static_dir = Some(static_dir.path().to_path_buf()),
+    )
+    .await;
+    let get = |path: &str| Client::new().get(env.url(path));
+    assert_eq!(status(get("some/page")).await, StatusCode::OK);
+    for path in [
+        ".well-known/oauth-protected-resource",
+        ".well-known/oauth-protected-resource/mcp",
+        ".well-known/oauth-authorization-server",
+        ".well-known/openid-configuration",
+        "mcp/.well-known/openid-configuration",
+    ] {
+        assert_eq!(status(get(path)).await, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_initialize_and_list_tools() {
+    let env = Env::new("test_mcp_initialize_and_list_tools").await;
+    let info = env
+        .mcp(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1.0"}
+            }),
+        )
+        .await;
+    assert_eq!(info["protocolVersion"], "2025-06-18");
+    assert_eq!(info["serverInfo"]["name"], "mbs4");
+    assert!(
+        info["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("search_ebooks")
+    );
+
+    let result = env.mcp("tools/list", json!({})).await;
+    let tools = result["tools"].as_array().unwrap();
+    let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["get_ebook", "search_ebooks"]);
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_search_and_ebook_detail() {
+    let env = Env::new("test_mcp_search_and_ebook_detail").await;
+    let (client, url) = (&env.client, &env.base_url);
+    let language = create_language(client, url, "Czech", "cs").await.unwrap();
+    let genre = create_genre(client, url, "Sci-fi").await.unwrap();
+    let series = create_series(client, url, "Nadace").await.unwrap();
+    let author = create_author(client, url, "Asimov", Some("Isaac"))
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (index, title) in ["Nadace", "Druhá Nadace"].iter().enumerate() {
+        let ebook = json!({
+            "title": title,
+            "description": "O psychohistorii",
+            "series_id": series.id,
+            "series_index": index + 1,
+            "language_id": language.id,
+            "authors": [author.id],
+            "genres": [genre.id],
+        });
+        ids.push(create_ebook(client, url, &ebook).await.unwrap().id);
+    }
+    env.wait_until_indexed("nadac* asimov", 2).await;
+
+    assert_eq!(env.search_ids("druha nadace").await, [ids[1]]);
+    assert_eq!(env.search_ids("DRUHA + asimov").await, [ids[1]]);
+    // Uppercase operators would fail in the search index
+    assert!(env.search_ids("nadace AND").await.is_empty());
+    assert!(env.search_ids("vesmirne proudy").await.is_empty());
+    let limited = json!({"query": "asimov", "limit": 1});
+    let result = env.call("search_ebooks", limited).await;
+    assert_eq!(result["ebooks"].as_array().unwrap().len(), 1);
+    let error = env
+        .call_error("search_ebooks", json!({"query": "a".repeat(256)}))
+        .await;
+    assert!(error.contains("255"));
+
+    let result = env.call("search_ebooks", json!({"query": "druha"})).await;
+    let summary = json!({
+        "id": ids[1],
+        "title": "Druhá Nadace",
+        "authors": ["Isaac Asimov"],
+        "series": "Nadace",
+        "series_index": 2,
+        "language": "Czech",
+    });
+    assert_eq!(result, json!({"ebooks": [summary]}));
+
+    let mut detail = summary;
+    detail["description"] = json!("O psychohistorii");
+    detail["genres"] = json!(["Sci-fi"]);
+    detail["sources"] = json!([]);
+    detail["text_available"] = json!(false);
+    let result = env.call("get_ebook", json!({"ebook_id": ids[1]})).await;
+    assert_eq!(result, detail);
+
+    let error = env
+        .call_error("get_ebook", json!({"ebook_id": 999_999}))
+        .await;
+    assert_eq!(error, "Ebook not found");
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_ebook_sources() {
+    let env = Env::new("test_mcp_ebook_sources").await;
+    let (client, url) = (&env.client, &env.base_url);
+    let language = create_language(client, url, "English", "en").await.unwrap();
+    for (name, mime_type, extension) in [
+        ("EPUB", "application/epub+zip", "epub"),
+        ("DjVu", "image/vnd.djvu", "djvu"),
+    ] {
+        create_format(client, url, name, mime_type, extension)
+            .await
+            .unwrap();
+    }
+    let djvu = env.guard.path().join("scan.djvu");
+    std::fs::write(&djvu, b"scanned pages").unwrap();
+
+    for (path, name, format, text_available) in [
+        (HOLMES, "Holmes.epub", "EPUB", true),
+        (djvu.to_str().unwrap(), "scan.djvu", "DjVu", false),
+    ] {
+        let (ebook, source) =
+            upload_ebook_with_source(client, url, path, name, name, &[], language.id).await;
+        let result = env.call("get_ebook", json!({"ebook_id": ebook.id})).await;
+        assert_eq!(result["text_available"], text_available);
+        let sources = result["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["id"], source.id);
+        assert_eq!(sources[0]["format"], format);
+        assert_eq!(sources[0]["size"], source.size);
+    }
+}

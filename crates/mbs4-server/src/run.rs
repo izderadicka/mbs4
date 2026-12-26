@@ -60,7 +60,7 @@ pub async fn run_with_state_and_listener(
     listener: tokio::net::TcpListener,
 ) -> Result<()> {
     let shutdown = state.shutdown_signal().clone();
-    let mut app = main_router(state, &observability);
+    let mut app = main_router(state, &args, &observability)?;
 
     if args.cors {
         app = app.layer(
@@ -132,7 +132,12 @@ fn api_docs() -> utoipa::openapi::OpenApi {
         .nest("/users", mbs4_app::user::api_docs())
 }
 
-fn main_router(state: AppState, observability: &Observability) -> Router<()> {
+#[cfg_attr(not(feature = "mcp"), allow(unused_variables))]
+fn main_router(
+    state: AppState,
+    args: &ServerConfig,
+    observability: &Observability,
+) -> Result<Router<()>> {
     // Not needed now
     // let session_store = tower_sessions::MemoryStore::default();
     // let session_layer = tower_sessions::SessionManagerLayer::new(session_store)
@@ -181,6 +186,16 @@ fn main_router(state: AppState, observability: &Observability) -> Router<()> {
         .with_state(state.clone())
         // static and public resources
         .route("/health", get(health));
+
+    #[cfg(feature = "mcp")]
+    {
+        let tokens = mbs4_auth::mcp::McpTokenManager::from_data_dir(&args.data_dir())?;
+        router = router.merge(mbs4_app::mcp::router(
+            state.clone(),
+            tokens,
+            args.mcp_ip_filter(),
+        ));
+    }
 
     router = observability.apply(router);
 
@@ -241,10 +256,10 @@ fn main_router(state: AppState, observability: &Observability) -> Router<()> {
         );
     }
 
-    router.layer(SetResponseHeaderLayer::overriding(
+    Ok(router.layer(SetResponseHeaderLayer::overriding(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
-    ))
+    )))
 }
 
 async fn health() -> impl IntoResponse {

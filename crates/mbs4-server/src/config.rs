@@ -2,6 +2,8 @@ use std::{path::PathBuf, time::Duration};
 
 use crate::error::Result;
 pub use clap::Parser;
+#[cfg(feature = "mcp")]
+use mbs4_app::mcp::auth::{IpFilter, IpRanges};
 use mbs4_app::state::AppConfig;
 use mbs4_types::config::BackendConfig;
 use url::Url;
@@ -127,6 +129,24 @@ pub struct ServerConfig {
         help = "Bearer token required to access /metrics; if not set, the metrics endpoint is disabled"
     )]
     pub metrics_token: Option<String>,
+
+    #[cfg(feature = "mcp")]
+    #[arg(
+        long,
+        env = "MBS4_MCP_ALLOWED_IPS",
+        default_value = "",
+        help = "Comma-separated client IP addresses or ranges (e.g. 192.168.1.0/24) that can use MCP; if empty, all can"
+    )]
+    pub mcp_allowed_ips: IpRanges,
+
+    #[cfg(feature = "mcp")]
+    #[arg(
+        long,
+        env = "MBS4_MCP_TRUSTED_PROXIES",
+        default_value = "127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7",
+        help = "Comma-separated IP addresses or ranges of reverse proxies, whose X-Forwarded-For header is used for --mcp-allowed-ips"
+    )]
+    pub mcp_trusted_proxies: IpRanges,
 }
 
 impl ServerConfig {
@@ -148,6 +168,14 @@ impl ServerConfig {
 
     pub fn index_path(&self) -> PathBuf {
         self.backend.index_path()
+    }
+
+    #[cfg(feature = "mcp")]
+    pub fn mcp_ip_filter(&self) -> IpFilter {
+        IpFilter {
+            allowed: self.mcp_allowed_ips.clone(),
+            trusted_proxies: self.mcp_trusted_proxies.clone(),
+        }
     }
 }
 
