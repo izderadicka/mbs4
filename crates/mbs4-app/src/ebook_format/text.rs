@@ -13,7 +13,9 @@ use mbs4_dal::{
     ebook::EbookRepository,
     source::{EbookSource, SourceRepository},
 };
-use mbs4_store::{file_store::FileStore, text_path, Store as _, StorePrefix, ValidPath};
+use mbs4_store::{
+    delete_cached_text, file_store::FileStore, text_path, Store as _, StorePrefix, ValidPath,
+};
 use tokio::fs;
 use tracing::error;
 
@@ -145,7 +147,9 @@ impl TextExtractor {
             if fs::try_exists(self.local_path(&cached)).await? {
                 return Ok(true);
             }
-            let path = ValidPath::new(source.location.clone())?.with_prefix(StorePrefix::Books);
+            let sources = SourceRepository::new(self.pool.clone());
+            let before = sources.get(source.id).await?;
+            let path = ValidPath::new(before.location.clone())?.with_prefix(StorePrefix::Books);
             let text = self.source_text(&self.local_path(&path)).await?;
             if text.trim().is_empty() {
                 return Ok(false);
@@ -153,6 +157,15 @@ impl TextExtractor {
             self.store
                 .store_data_overwrite(&cached, text.as_bytes())
                 .await?;
+            // counterpart of the rule in `delete_cached_text`
+            let unchanged = sources
+                .get(source.id)
+                .await
+                .is_ok_and(|now| now.location == before.location && now.hash == before.hash);
+            if !unchanged {
+                delete_cached_text(&self.store, source.id).await;
+                anyhow::bail!("source was changed or deleted during extraction");
+            }
             Ok(true)
         }
         .await;

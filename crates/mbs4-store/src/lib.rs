@@ -7,7 +7,7 @@ use futures::Stream;
 
 pub mod error;
 pub mod file_store;
-use tracing::debug;
+use tracing::{debug, error};
 
 const UPLOAD_PATH_PREFIX: &str = "upload";
 const BOOKS_PATH_PREFIX: &str = "books";
@@ -81,6 +81,16 @@ pub fn upload_path(ext: &str) -> StoreResult<ValidPath> {
 
 pub fn text_path(source_id: i64) -> ValidPath {
     ValidPath(format!("{source_id}.md")).with_prefix(StorePrefix::Texts)
+}
+
+/// Must be called after the source is changed or deleted in the database, so
+/// that a running extraction either sees the change or has its text deleted.
+pub async fn delete_cached_text(store: &impl Store, source_id: i64) {
+    match store.delete(&text_path(source_id)).await {
+        Ok(()) | Err(StoreError::NotFound(_)) => {}
+        Err(StoreError::IoError(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => error!("Failed to delete cached text of source {source_id}: {e}"),
+    }
 }
 
 /// relative path, utf8, validated not to escape root and use . segments and some special chars

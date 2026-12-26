@@ -4,7 +4,10 @@ use mbs4_app::{
     ebook_format::text::{TextError, TextExtractor},
     state::AppState,
 };
-use mbs4_dal::{ebook::Ebook, source::Source};
+use mbs4_dal::{
+    ebook::Ebook,
+    source::{Source, SourceRepository},
+};
 use mbs4_e2e_tests::{
     ConfigGuard, TestUser, launch_env, prepare_env,
     rest::{create_ebook, create_format, create_language, upload_ebook_with_source},
@@ -170,6 +173,55 @@ async fn test_cached_text_is_deleted_with_source_or_ebook() {
     assert!(env.cached_file(&source).exists());
     env.delete(&format!("api/source/{}", source.id)).await;
     assert!(!env.cached_file(&source).exists());
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_changed_source_gets_new_text() {
+    let env = Env::new("test_text_source_changed").await;
+    let (ebook, source) = env.upload_bytes("old.txt", b"old").await;
+    let (_, other_source) = env.upload_bytes("new.txt", b"new").await;
+    let text = env.texts().ebook_text(ebook.id).await.unwrap().text;
+    assert_eq!(text, "old");
+
+    let mut payload = serde_json::to_value(&source).unwrap();
+    payload["location"] = json!(other_source.location);
+    payload["hash"] = json!(other_source.hash);
+    let response = env
+        .client
+        .put(
+            env.base_url
+                .join(&format!("api/source/{}", source.id))
+                .unwrap(),
+        )
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+
+    let text = env.texts().ebook_text(ebook.id).await.unwrap().text;
+    assert_eq!(text, "new");
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_source_deleted_during_extraction_leaves_no_text() {
+    let env = Env::new("test_text_source_deleted").await;
+    let (ebook, source) = env.upload(HOLMES, "Holmes").await;
+
+    // only the row is deleted: the extraction still has its file and succeeds
+    let (result, ()) = tokio::join!(env.texts().ebook_text(ebook.id), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        SourceRepository::new(env.state.pool().clone())
+            .delete(source.id)
+            .await
+            .unwrap();
+    });
+
+    assert!(!env.cached_file(&source).exists());
+    assert!(matches!(result, Err(TextError::Failed)), "{result:?}");
+    env.assert_extractions(1).await;
 }
 
 #[tokio::test]

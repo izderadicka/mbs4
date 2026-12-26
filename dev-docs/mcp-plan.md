@@ -73,7 +73,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
   - Runs each extraction in its own task, so a dropped request does not lose the work. Parallel calls for the same source wait for the same task and get its result, including a failure, so retries do not queue up more conversions.
   - `.txt` sources skip Calibre: UTF-8 if valid, otherwise windows-1250 (`encoding_rs`). Calibre's current path always assumes windows-1250, which garbles UTF-8 files.
   - Pure helpers (with the tools that use them): slicing by characters, Markdown heading outline (max 200 entries), case-insensitive phrase search.
-- Delete the cached text, best effort, in `rest_api/ebook.rs` `delete` and `rest_api/source.rs` `delete_with_file`. This stays compiled without the feature, so old files are still cleaned up.
+- Delete the cached text, best effort, wherever a source is changed or deleted: REST source update and delete, ebook delete, CLI `cleanup`. The database is changed first, then the text is deleted. An extraction writes its text first, then checks that the source is unchanged. So whichever comes last removes a stale text, without locks. This stays compiled without the feature, so old files are still cleaned up.
 
 **5. MCP module: new `crates/mbs4-app/src/mcp/`**
 - `mod.rs` (service and router), `tools.rs` (handlers and DTOs), `auth.rs` (token layer and IP limits), `download.rs` (signed links, served by the existing `store::download::download_file` as an attachment).

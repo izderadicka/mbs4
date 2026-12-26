@@ -81,7 +81,8 @@ mod crud_api_extra {
         source::{self, CreateSource, SourceRepository},
     };
     use mbs4_store::{
-        error::StoreError, file_store::indexed_name, Store as _, StorePrefix, ValidPath,
+        delete_cached_text, error::StoreError, file_store::indexed_name, Store as _, StorePrefix,
+        ValidPath,
     };
     use mbs4_types::{claim::ApiClaim, utils::file_ext};
     use tracing::debug;
@@ -93,7 +94,7 @@ mod crud_api_extra {
             Paging,
         },
         state::AppState,
-        util::{cleanup_file_on_error, delete_cached_text},
+        util::cleanup_file_on_error,
     };
 
     #[cfg_attr(feature = "openapi",  utoipa::path(post, path = "", tag = "Ebook", operation_id = "createEbook",

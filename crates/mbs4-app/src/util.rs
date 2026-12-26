@@ -1,6 +1,6 @@
-use std::{future::Future, io::ErrorKind};
+use std::future::Future;
 
-use mbs4_store::{error::StoreError, file_store::FileStore, text_path, Store, ValidPath};
+use mbs4_store::{file_store::FileStore, Store, ValidPath};
 use tracing::error;
 
 pub async fn cleanup_file_on_error<T, E, Fut>(
@@ -26,13 +26,5 @@ where
                 .ok();
             Err(err)
         }
-    }
-}
-
-pub async fn delete_cached_text(store: &FileStore, source_id: i64) {
-    match store.delete(&text_path(source_id)).await {
-        Ok(()) | Err(StoreError::NotFound(_)) => {}
-        Err(StoreError::IoError(e)) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => error!("Failed to delete cached text of source {source_id}: {e}"),
     }
 }
