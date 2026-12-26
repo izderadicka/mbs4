@@ -4,6 +4,8 @@ use crate::config::ServerConfig;
 use crate::error::Result;
 use crate::observability::Observability;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
+#[cfg(feature = "mcp")]
+use axum::routing::any;
 use axum::{response::IntoResponse, routing::get, Router};
 use mbs4_app::auth::{auth_router, token::TokenLayer};
 use mbs4_app::search::Search;
@@ -132,6 +134,19 @@ fn api_docs() -> utoipa::openapi::OpenApi {
         .nest("/users", mbs4_app::user::api_docs())
 }
 
+/// Paths where MCP clients look for OAuth support. The SPA fallback would answer them with
+/// index.html and status 200.
+#[cfg(feature = "mcp")]
+const OAUTH_DISCOVERY_PATHS: [&str; 7] = [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/{*path}",
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-authorization-server/{*path}",
+    "/.well-known/openid-configuration",
+    "/.well-known/openid-configuration/{*path}",
+    "/mcp/.well-known/{*path}",
+];
+
 #[cfg_attr(not(feature = "mcp"), allow(unused_variables))]
 fn main_router(
     state: AppState,
@@ -190,11 +205,13 @@ fn main_router(
     #[cfg(feature = "mcp")]
     {
         let tokens = mbs4_auth::mcp::McpTokenManager::from_data_dir(&args.data_dir())?;
-        router = router.merge(mbs4_app::mcp::router(
-            state.clone(),
-            tokens,
-            args.mcp_ip_filter(),
-        ));
+        router = router.nest(
+            "/mcp",
+            mbs4_app::mcp::router(state.clone(), tokens, args.mcp_ip_filter()),
+        );
+        for path in OAUTH_DISCOVERY_PATHS {
+            router = router.route(path, any(StatusCode::NOT_FOUND));
+        }
     }
 
     router = observability.apply(router);
