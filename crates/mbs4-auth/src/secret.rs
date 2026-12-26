@@ -27,6 +27,7 @@ pub fn load_or_create_secret(path: &Path) -> Result<Secret> {
 fn create_secret(path: &Path) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     // Server and CLI can both get here, neither may see a partial secret or replace the other's
+    // NamedTempFile is created with mode 0600 on unix and keeps it when persisted
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(&rand::random::<Secret>())?;
     file.as_file().sync_all()?;
