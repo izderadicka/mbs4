@@ -184,6 +184,7 @@ mod imp {
             for operation in [
                 ConversionOperation::Convert,
                 ConversionOperation::MetaExtract,
+                ConversionOperation::TextExtract,
             ] {
                 for success in [true, false] {
                     let attrs = [

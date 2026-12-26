@@ -24,6 +24,7 @@ use tracing::{error, warn};
 pub enum ConversionOperation {
     Convert,
     MetaExtract,
+    TextExtract,
 }
 
 impl ConversionOperation {
@@ -31,6 +32,7 @@ impl ConversionOperation {
         match self {
             Self::Convert => "convert",
             Self::MetaExtract => "meta_extract",
+            Self::TextExtract => "text_extract",
         }
     }
 }
@@ -153,6 +155,23 @@ impl Convertor {
             .await
             .inspect_err(|_| error!("Convertor queue unexpectedly closed"))
             .ok();
+    }
+}
+
+#[cfg(feature = "mcp")]
+impl Convertor {
+    /// Converts a local file to text, bypassing the job queue but not its
+    /// concurrency limit. The caller owns the returned temporary file.
+    pub async fn convert_to_text(&self, path: &Path) -> anyhow::Result<PathBuf> {
+        let _permit = CONVERSION_LIMITS.acquire().await?;
+        let started = Instant::now();
+        let result = self.inner.calibre.convert_to_text(path).await;
+        self.inner.observer.on_conversion(&ConversionEvent {
+            operation: ConversionOperation::TextExtract,
+            duration: started.elapsed(),
+            success: result.is_ok(),
+        });
+        result
     }
 }
 

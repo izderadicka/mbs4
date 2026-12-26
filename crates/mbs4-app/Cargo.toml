@@ -49,11 +49,13 @@ tokio-stream = { version = "0.1.18", features = ["sync"] }
 uuid = { workspace = true }
 num_cpus = "1.17.0"
 tempfile = { workspace = true }
+encoding_rs = { version = "0.8.35", optional = true }
 zip = { version = "3", default-features = false, features = ["deflate", "time"] }
 
 
 [features]
 openapi = ["utoipa", "mbs4-dal/openapi", "mbs4-search/openapi"]
+mcp = ["dep:encoding_rs"]
 legacy-file-hash = ["mbs4-store/legacy-file-hash"]
 
 [dev-dependencies]

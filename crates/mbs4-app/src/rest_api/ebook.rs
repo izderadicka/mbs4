@@ -93,7 +93,7 @@ mod crud_api_extra {
             Paging,
         },
         state::AppState,
-        util::cleanup_file_on_error,
+        util::{cleanup_file_on_error, delete_cached_text},
     };
 
     #[cfg_attr(feature = "openapi",  utoipa::path(post, path = "", tag = "Ebook", operation_id = "createEbook",
@@ -141,11 +141,7 @@ mod crud_api_extra {
         State(state): State<AppState>,
     ) -> ApiResult<impl IntoResponse> {
         let cover_file = repository.get(id).await?.cover;
-        let resources_files = sources_repository
-            .list_for_ebook(id)
-            .await?
-            .into_iter()
-            .map(|s| s.location);
+        let sources = sources_repository.list_for_ebook(id).await?;
 
         let conversions_files = conversions_repository
             .list_for_ebook(id)
@@ -182,9 +178,11 @@ mod crud_api_extra {
             }
         }
         // delete sources files
-        for src in resources_files {
+        for src in sources {
+            delete_cached_text(state.store(), src.id).await;
             let res: anyhow::Result<()> = async {
-                let path = ValidPath::new(src)?.with_prefix(mbs4_store::StorePrefix::Books);
+                let path =
+                    ValidPath::new(src.location)?.with_prefix(mbs4_store::StorePrefix::Books);
                 state.store().delete(&path).await?;
                 Ok(())
             }

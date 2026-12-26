@@ -13,6 +13,7 @@ const UPLOAD_PATH_PREFIX: &str = "upload";
 const BOOKS_PATH_PREFIX: &str = "books";
 const ICONS_PATH_PREFIX: &str = "icons";
 const CONVERSIONS_PATH_PREFIX: &str = "converted";
+const TEXTS_PATH_PREFIX: &str = "texts";
 
 const MAX_PATH_LEN: usize = 4095;
 const MAX_SEGMENT_LEN: usize = 255;
@@ -24,6 +25,8 @@ pub enum StorePrefix {
     Books,
     Icons,
     Conversions,
+    /// Cache of extracted ebook texts, safe to delete at any time.
+    Texts,
 }
 
 impl StorePrefix {
@@ -33,6 +36,7 @@ impl StorePrefix {
             StorePrefix::Books => BOOKS_PATH_PREFIX,
             StorePrefix::Icons => ICONS_PATH_PREFIX,
             StorePrefix::Conversions => CONVERSIONS_PATH_PREFIX,
+            StorePrefix::Texts => TEXTS_PATH_PREFIX,
         }
     }
 }
@@ -73,6 +77,10 @@ pub fn upload_path(ext: &str) -> StoreResult<ValidPath> {
     let dest_path = format!("{id}.{ext}");
     let dest_path = ValidPath::new(dest_path)?.with_prefix(StorePrefix::Upload);
     Ok(dest_path)
+}
+
+pub fn text_path(source_id: i64) -> ValidPath {
+    ValidPath(format!("{source_id}.md")).with_prefix(StorePrefix::Texts)
 }
 
 /// relative path, utf8, validated not to escape root and use . segments and some special chars

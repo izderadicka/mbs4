@@ -12,6 +12,8 @@ use crate::{
 pub mod batch;
 pub mod convertor;
 pub mod source_pick;
+#[cfg(feature = "mcp")]
+pub mod text;
 
 #[derive(Debug, serde::Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

@@ -29,7 +29,7 @@ mod extra_crud_api {
     use mbs4_dal::source::SourceRepository;
     use mbs4_store::{Store, ValidPath};
 
-    use crate::{error::ApiResult, state::AppState};
+    use crate::{error::ApiResult, state::AppState, util::delete_cached_text};
 
     #[cfg_attr(
         feature = "openapi",
@@ -47,6 +47,7 @@ mod extra_crud_api {
     ) -> ApiResult<impl IntoResponse> {
         let source = repository.get(id).await?;
         repository.delete(id).await?;
+        delete_cached_text(state.store(), id).await;
         let path = ValidPath::new(source.location)?.with_prefix(mbs4_store::StorePrefix::Books);
         state.store().delete(&path).await?;
 

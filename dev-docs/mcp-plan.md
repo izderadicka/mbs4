@@ -67,12 +67,12 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 **4. Text extraction**
 - `mbs4-store/src/lib.rs`: add `StorePrefix::Texts` (`texts/`). Cache file is `{source_id}.md`; source ids are `AUTOINCREMENT`, so never reused.
 - `mbs4-calibre/src/lib.rs`: add `Calibre::convert_to_text`, sharing the `.doc` pre-conversion with `convert`, passing `--txt-output-formatting=markdown --max-line-length=0`. Existing TXT conversions stay unchanged.
-- `mbs4-app/src/ebook_format/convertor.rs`: add `Convertor::extract_text`, awaited directly rather than queued. It uses `CONVERSION_LIMITS` and the `ConversionObserver`, and runs in a spawned task so a dropped request does not lose the work.
-- New `mbs4-app/src/ebook_format/text.rs`:
+- `mbs4-app/src/ebook_format/convertor.rs`: add `Convertor::convert_to_text`, awaited directly rather than queued. It uses `CONVERSION_LIMITS` and the `ConversionObserver` (operation `text_extract`).
+- New `mbs4-app/src/ebook_format/text.rs`, `TextExtractor`, available as `AppState::texts()`:
   - Chooses the source with the existing `pick_best_source`.
-  - Holds a per-source lock so parallel calls convert once, and writes with `store_data_overwrite`.
+  - Runs each extraction in its own task, so a dropped request does not lose the work. Parallel calls for the same source wait for the same task and get its result, including a failure, so retries do not queue up more conversions.
   - `.txt` sources skip Calibre: UTF-8 if valid, otherwise windows-1250 (`encoding_rs`). Calibre's current path always assumes windows-1250, which garbles UTF-8 files.
-  - Pure helpers: slicing by characters, Markdown heading outline (max 200 entries), case-insensitive phrase search.
+  - Pure helpers (with the tools that use them): slicing by characters, Markdown heading outline (max 200 entries), case-insensitive phrase search.
 - Delete the cached text, best effort, in `rest_api/ebook.rs` `delete` and `rest_api/source.rs` `delete_with_file`. This stays compiled without the feature, so old files are still cleaned up.
 
 **5. MCP module: new `crates/mbs4-app/src/mcp/`**
@@ -94,7 +94,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 | PR | Content | Done |
 |---|---|---|
 | 1 | This document; search: correct handling of `*` | yes |
-| 2 | Text extraction and cache, plus the `mcp` feature flag and CI check | |
+| 2 | Text extraction and cache, plus the `mcp` feature flag and CI check | yes |
 | 3 | MCP tokens, `mcp-secret`, `create-mcp-token` | |
 | 4 | `/mcp` endpoint with token layer, IP limits, `search_ebooks`, `get_ebook` | |
 | 5 | `read_ebook_text`, `find_in_ebook` | |
