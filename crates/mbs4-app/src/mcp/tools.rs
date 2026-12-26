@@ -1,5 +1,3 @@
-use std::fmt::Display;
-
 use mbs4_dal::{
     author::AuthorShort,
     ebook::{Ebook, EbookRepository},
@@ -12,14 +10,12 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tracing::error;
 
-use super::reading::{self, Heading, Passage};
-use crate::{
-    ebook_format::{source_pick::pick_best_source, text::TextError},
-    search::SearchTarget,
-    state::AppState,
+use super::{
+    error::ToolError,
+    reading::{self, Heading, Passage},
 };
+use crate::{ebook_format::source_pick::pick_best_source, search::SearchTarget, state::AppState};
 
 const DEFAULT_SEARCH_LIMIT: usize = 10;
 const MAX_SEARCH_LIMIT: usize = 50;
@@ -172,29 +168,6 @@ fn plain_query(query: &str) -> String {
     query.to_lowercase().replace('+', " ")
 }
 
-fn internal_error(e: impl Display) -> String {
-    error!("MCP tool failed: {e}");
-    "Internal error".into()
-}
-
-fn ebook_error(e: mbs4_dal::Error) -> String {
-    match e {
-        mbs4_dal::Error::RecordNotFound(_) => "Ebook not found".into(),
-        e => internal_error(e),
-    }
-}
-
-fn text_error(e: TextError) -> String {
-    match e {
-        TextError::NoText => "No text can be extracted from this ebook".into(),
-        TextError::InProgress => {
-            "Text of the ebook is still being prepared, try again shortly".into()
-        }
-        TextError::Failed => "Extraction of text from this ebook failed".into(),
-        TextError::Database(e) => ebook_error(e),
-    }
-}
-
 #[derive(Clone)]
 pub(super) struct McpTools {
     state: AppState,
@@ -220,11 +193,11 @@ impl McpTools {
     async fn search_ebooks(
         &self,
         Parameters(params): Parameters<SearchParams>,
-    ) -> Result<Json<SearchResults>, String> {
+    ) -> Result<Json<SearchResults>, ToolError> {
         if params.query.chars().count() > MAX_QUERY_LENGTH {
-            return Err(format!(
+            return Err(ToolError::InvalidInput(format!(
                 "Query is longer than {MAX_QUERY_LENGTH} characters"
-            ));
+            )));
         }
         let limit = params
             .limit
@@ -235,7 +208,7 @@ impl McpTools {
             .search()
             .search(&plain_query(&params.query), SearchTarget::Ebook, limit)
             .await
-            .map_err(internal_error)?;
+            .map_err(ToolError::Internal)?;
 
         let repository = EbookRepository::new(self.state.pool().clone());
         let mut ebooks = Vec::with_capacity(found.len());
@@ -247,7 +220,7 @@ impl McpTools {
                 Ok(ebook) => ebooks.push(ebook.into()),
                 // Index can be behind the database
                 Err(mbs4_dal::Error::RecordNotFound(_)) => {}
-                Err(e) => return Err(internal_error(e)),
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(Json(SearchResults { ebooks }))
@@ -259,16 +232,14 @@ impl McpTools {
     async fn get_ebook(
         &self,
         Parameters(params): Parameters<EbookParams>,
-    ) -> Result<Json<EbookDetail>, String> {
+    ) -> Result<Json<EbookDetail>, ToolError> {
         let pool = self.state.pool();
         let mut ebook = EbookRepository::new(pool.clone())
             .get(params.ebook_id)
-            .await
-            .map_err(ebook_error)?;
+            .await?;
         let sources = SourceRepository::new(pool.clone())
             .list_for_ebook(ebook.id)
-            .await
-            .map_err(internal_error)?;
+            .await?;
 
         Ok(Json(EbookDetail {
             description: ebook.description.take(),
@@ -297,7 +268,7 @@ impl McpTools {
     async fn read_ebook_text(
         &self,
         Parameters(params): Parameters<ReadParams>,
-    ) -> Result<Json<EbookPage>, String> {
+    ) -> Result<Json<EbookPage>, ToolError> {
         let text = self.ebook_text(params.ebook_id).await?;
         let offset = params.offset.unwrap_or(0);
         let length = params
@@ -307,9 +278,9 @@ impl McpTools {
 
         let total_chars = text.chars().count();
         if offset >= total_chars {
-            return Err(format!(
+            return Err(ToolError::InvalidInput(format!(
                 "Offset is after the end of the text, which has {total_chars} characters"
-            ));
+            )));
         }
         let page = reading::page(&text, offset, length);
         Ok(Json(EbookPage {
@@ -332,11 +303,11 @@ impl McpTools {
     async fn find_in_ebook(
         &self,
         Parameters(params): Parameters<FindParams>,
-    ) -> Result<Json<FoundPassages>, String> {
+    ) -> Result<Json<FoundPassages>, ToolError> {
         if params.phrase.chars().count() > MAX_QUERY_LENGTH {
-            return Err(format!(
+            return Err(ToolError::InvalidInput(format!(
                 "Phrase is longer than {MAX_QUERY_LENGTH} characters"
-            ));
+            )));
         }
         let text = self.ebook_text(params.ebook_id).await?;
         let limit = params
@@ -345,22 +316,17 @@ impl McpTools {
             .clamp(1, MAX_FIND_LIMIT);
         let matches =
             tokio::task::spawn_blocking(move || reading::find(&text, &params.phrase, limit))
-                .await
-                .map_err(internal_error)?
-                .ok_or("Phrase is empty")?;
+                .await?
+                .ok_or_else(|| ToolError::InvalidInput("Phrase is empty".into()))?;
         Ok(Json(FoundPassages {
             total_matches: matches.total,
             passages: matches.passages,
         }))
     }
 
-    async fn ebook_text(&self, ebook_id: i64) -> Result<String, String> {
-        self.state
-            .texts()
-            .ebook_text(ebook_id)
-            .await
-            .map(|t| t.text)
-            .map_err(text_error)
+    async fn ebook_text(&self, ebook_id: i64) -> Result<String, ToolError> {
+        let text = self.state.texts().ebook_text(ebook_id).await?;
+        Ok(text.text)
     }
 }
 

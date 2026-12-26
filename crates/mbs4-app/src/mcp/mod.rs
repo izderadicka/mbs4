@@ -11,6 +11,7 @@ use auth::{check_client_ip, check_token, IpFilter};
 use tools::McpTools;
 
 pub mod auth;
+mod error;
 mod reading;
 mod tools;
 
