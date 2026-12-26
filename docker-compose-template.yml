@@ -22,6 +22,7 @@ services:
       - VIRTUAL_HOST=your.host.name
       - VIRTUAL_PORT=3000
       - LETSENCRYPT_HOST=your.host.name
+      - MBS4_BASE_URL=https://your.host.name
     command: ["--static-dir",  "/client"]
     container_name: mbs4
     networks:

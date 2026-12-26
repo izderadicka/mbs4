@@ -147,6 +147,9 @@ const OAUTH_DISCOVERY_PATHS: [&str; 6] = [
     "/.well-known/openid-configuration/{*path}",
 ];
 
+#[cfg(feature = "mcp")]
+const MCP_DOWNLOAD_PATH: &str = "/mcp-download";
+
 #[cfg_attr(not(feature = "mcp"), allow(unused_variables))]
 fn main_router(
     state: AppState,
@@ -208,11 +211,24 @@ fn main_router(
 
     #[cfg(feature = "mcp")]
     {
+        use std::sync::Arc;
+
         let tokens = mbs4_auth::mcp::McpTokenManager::from_data_dir(&args.data_dir())?;
+        let tokens = Arc::new(tokens);
+        let ip_filter = Arc::new(args.mcp_ip_filter());
         router = router
             .nest(
                 "/mcp",
-                mbs4_app::mcp::router(state.clone(), tokens, args.mcp_ip_filter()),
+                mbs4_app::mcp::router(
+                    state.clone(),
+                    tokens.clone(),
+                    ip_filter.clone(),
+                    MCP_DOWNLOAD_PATH,
+                ),
+            )
+            .nest(
+                MCP_DOWNLOAD_PATH,
+                mbs4_app::mcp::download_router(state.clone(), tokens, ip_filter),
             )
             .route("/mcp/.well-known/{*path}", any(StatusCode::NOT_FOUND));
     }

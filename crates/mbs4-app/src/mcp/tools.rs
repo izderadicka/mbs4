@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use mbs4_auth::mcp::{DownloadKind, McpTokenManager};
 use mbs4_dal::{
     author::AuthorShort,
     ebook::{Ebook, EbookRepository},
@@ -12,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    download::file_name,
     error::ToolError,
     reading::{self, Heading, Passage},
 };
@@ -156,6 +160,38 @@ struct FoundPassages {
     passages: Vec<Passage>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+enum FileKind {
+    /// Extracted text as Markdown
+    #[default]
+    Text,
+    /// File of the ebook as it is in the collection
+    Original,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DownloadParams {
+    /// Id of the ebook, as returned by search_ebooks
+    ebook_id: i64,
+    /// What to download, default text
+    #[serde(default)]
+    kind: FileKind,
+    /// Only for original: which file to download, id of a source from get_ebook. If missing, the
+    /// best file is chosen.
+    source_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct DownloadLink {
+    /// Valid for 15 minutes
+    url: String,
+    file_name: String,
+    /// Size in bytes
+    size: i64,
+}
+
 fn author_name(author: AuthorShort) -> String {
     match author.first_name {
         Some(first_name) => format!("{first_name} {}", author.last_name),
@@ -171,12 +207,22 @@ fn plain_query(query: &str) -> String {
 #[derive(Clone)]
 pub(super) struct McpTools {
     state: AppState,
+    tokens: Arc<McpTokenManager>,
+    download_path: &'static str,
 }
 
 #[tool_router]
 impl McpTools {
-    pub(super) fn new(state: AppState) -> Self {
-        Self { state }
+    pub(super) fn new(
+        state: AppState,
+        tokens: Arc<McpTokenManager>,
+        download_path: &'static str,
+    ) -> Self {
+        Self {
+            state,
+            tokens,
+            download_path,
+        }
     }
 
     /// Search ebooks in the collection by words from title, series and author names.
@@ -324,6 +370,66 @@ impl McpTools {
         }))
     }
 
+    /// Get a link to download a whole ebook, either its extracted text or the original file. Use it
+    /// to process the ebook locally, e.g. with curl, or to give the file to the user. The link
+    /// needs no authentication. To read or search only parts of the ebook, use read_ebook_text and
+    /// find_in_ebook.
+    #[tool(annotations(
+        title = "Get ebook download link",
+        read_only_hint = true,
+        open_world_hint = false
+    ))]
+    async fn get_ebook_download_link(
+        &self,
+        Parameters(params): Parameters<DownloadParams>,
+    ) -> Result<Json<DownloadLink>, ToolError> {
+        let sources = SourceRepository::new(self.state.pool().clone());
+        let (source_id, kind, location, size) = match params.kind {
+            FileKind::Text => {
+                if params.source_id.is_some() {
+                    return Err(ToolError::InvalidInput(
+                        "source_id can be used only with kind original".into(),
+                    ));
+                }
+                let text = self.state.texts().ebook_text(params.ebook_id).await?;
+                let source = sources.get(text.source_id).await?;
+                let size = text.text.len() as i64;
+                (source.id, DownloadKind::Text, source.location, size)
+            }
+            FileKind::Original => {
+                EbookRepository::new(self.state.pool().clone())
+                    .get(params.ebook_id)
+                    .await?;
+                let sources = sources.list_for_ebook(params.ebook_id).await?;
+                let source = match params.source_id {
+                    Some(id) => sources
+                        .iter()
+                        .find(|s| s.id == id)
+                        .ok_or(ToolError::SourceNotFound)?,
+                    None => pick_best_source(&sources)
+                        .or(sources.first())
+                        .ok_or(ToolError::NoFiles)?,
+                };
+                let location = source.location.clone();
+                (source.id, DownloadKind::Original, location, source.size)
+            }
+        };
+        let token = self
+            .tokens
+            .issue_download(source_id, kind)
+            .map_err(|e| ToolError::Internal(e.into()))?;
+        let path = self.download_path.trim_matches('/');
+        let url = self
+            .state
+            .build_backend_url(&format!("{path}/{token}"))
+            .map_err(ToolError::Internal)?;
+        Ok(Json(DownloadLink {
+            url: url.into(),
+            file_name: file_name(&location, kind),
+            size,
+        }))
+    }
+
     async fn ebook_text(&self, ebook_id: i64) -> Result<String, ToolError> {
         let text = self.state.texts().ebook_text(ebook_id).await?;
         Ok(text.text)
@@ -332,7 +438,7 @@ impl McpTools {
 
 #[tool_handler(
     name = "mbs4",
-    instructions = "Private ebook collection. Use search_ebooks to check whether it contains a given book and get_ebook for details, then read_ebook_text and find_in_ebook to work with its text. Titles can be in the original language or translated, so try both before concluding that a book is missing."
+    instructions = "Private ebook collection. Use search_ebooks to check whether it contains a given book and get_ebook for details, then read_ebook_text and find_in_ebook to work with its text, or get_ebook_download_link to download the whole ebook. Titles can be in the original language or translated, so try both before concluding that a book is missing."
 )]
 impl ServerHandler for McpTools {}
 

@@ -23,7 +23,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 | `get_ebook` | `ebook_id` | description, authors, series, genres, language, rating, sources (id, format, size, quality), `text_available` |
 | `read_ebook_text` | `ebook_id`, `offset` = 0, `length` = 20 000 (max 50 000) | text slice, `total_chars`, `next_offset`; heading outline with offsets when `offset` is 0 |
 | `find_in_ebook` | `ebook_id`, `phrase`, `limit` (default 10, max 50) | passages with surrounding context and offsets, total match count |
-| `get_ebook_download_link` | `ebook_id`, `kind` = `text` (default) or `original` | signed URL valid 15 minutes, file name, size; usable with plain `curl` |
+| `get_ebook_download_link` | `ebook_id`, `kind` = `text` (default) or `original`, `source_id` (only for `original`, default is the best file) | signed URL valid 15 minutes, file name, size; usable with plain `curl` |
 
 - Offsets count Unicode characters, not bytes. Page ends prefer a paragraph break.
 - The outline has at most 200 headings; if there are more, the deepest levels are left out.
@@ -41,7 +41,8 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 - To revoke, delete `mcp-secret` and restart. That invalidates all MCP tokens and download links but no logins. Single tokens cannot be revoked.
 
 **Signed URLs**
-- `GET /mcp-download/{token}`: signed with the second half of `mcp-secret`, so an MCP token cannot act as a link or the reverse. Carries source id, kind and expiry.
+- `GET /mcp-download/{token}`: signed with the second half of `mcp-secret`, so an MCP token cannot act as a link or the reverse. Carries source id, kind and expiry. An invalid or expired link gets 403, a link to a deleted source 404.
+- The URL starts with `--base-backend-url` (or `--base-url`), which therefore has to be the public address.
 
 **Client IP limits (new server options)**
 - The server runs behind nginx, so the client address comes from `X-Forwarded-For`. nginx appends the address it really saw, so the **right-most** entry is used; entries to its left come from the client and can be forged.
@@ -84,7 +85,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 
 **6. Feature and wiring**
 - Cargo feature `mcp` in `mbs4-app`, `mbs4-server` and `mbs4-cli`, with `rmcp`, `ipnet` and `encoding_rs` optional. On by default in server and CLI, like `openapi` and `observability`. It gates the routes, options, CLI command and text extraction.
-- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. The root paths are set here, `mbs4-app` defines only paths relative to them. Return 404 for OAuth discovery paths (`/.well-known/oauth-*`, `/.well-known/openid-configuration`), also in a build without `mcp`, and for `/mcp/.well-known/*`: with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
+- `crates/mbs4-server/src/run.rs`: mount both routes outside `TokenLayer`. The root paths are set here, `mbs4-app` defines only paths relative to them and gets the root path of downloads as a parameter, because it is part of the links. Return 404 for OAuth discovery paths (`/.well-known/oauth-*`, `/.well-known/openid-configuration`), also in a build without `mcp`, and for `/mcp/.well-known/*`: with `--static-dir`, the SPA fallback answers these with `index.html` and status 200, which can confuse MCP clients probing for OAuth.
 - `.github/workflows/rust.yml`: add a check of server and CLI built without `mcp`.
 - `README.md`: MCP section with building without it, token creation, IP limits behind nginx-proxy, and `claude mcp add --transport http mbs4 https://host/mcp --header "Authorization: Bearer mbs4_mcp_…"`.
 
@@ -99,7 +100,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 | 3 | MCP tokens, `mcp-secret`, `create-mcp-token` | yes |
 | 4 | `/mcp` endpoint with token layer, IP limits, `search_ebooks`, `get_ebook` | yes |
 | 5 | `read_ebook_text`, `find_in_ebook` | yes |
-| 6 | Signed download links, README | |
+| 6 | Signed download links, README | yes |
 
 For each PR:
 1. Tests are written with the change. Formatting, clippy and the full workspace tests pass locally, with and without `mcp`.
@@ -112,7 +113,7 @@ After PR 6, a final PR takes `feature/mcp` into `master`, with the same checks. 
 ## Known limits
 
 - A cloud-hosted client such as claude.ai needs the server reachable over public HTTPS, and connects from its provider's addresses rather than the user's computer, so IP limits would block it.
-- The compose template also publishes port 4000 directly. A connection there can bypass nginx and, seen through Docker's gateway address, forge the header. When using IP limits, remove that port mapping; the README should say so. A valid token is still required either way.
+- The compose template also publishes port 4000 directly. A connection there can bypass nginx and, seen through Docker's gateway address, forge the header. When using IP limits, remove that port mapping, as the README says. A valid token is still required either way.
 
 ## Verification
 
