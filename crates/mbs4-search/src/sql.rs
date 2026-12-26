@@ -603,6 +603,10 @@ impl Searcher for SqlSearcher {
         let (res, sender) = crate::SearchResult::new();
         let searcher = self.clone();
         let query = normalize_query(query);
+        if !query.contains(char::is_alphanumeric) {
+            sender.send(Ok(Vec::new())).ok();
+            return res;
+        }
         tokio::spawn(async move {
             let res = match what {
                 SearchTarget::Ebook => searcher.search_ebook(&query, num_results).await,
@@ -622,13 +626,17 @@ impl Searcher for SqlSearcher {
 
 // Very primitive query normalization
 // TODO - need to be more complex
+// A `*` not directly after a word is a syntax error in FTS5, so it is dropped.
 fn normalize_query(query: &str) -> String {
-    query
-        .chars()
-        .map(|c| match c {
-            ' ' | '+' | '*' => c,
+    let mut normalized = String::with_capacity(query.len());
+    for c in query.chars() {
+        let after_word = normalized.ends_with(char::is_alphanumeric);
+        normalized.push(match c {
+            '+' => c,
+            '*' if after_word => c,
             _ if c.is_alphanumeric() => c,
             _ => ' ',
-        })
-        .collect::<String>()
+        });
+    }
+    normalized
 }
