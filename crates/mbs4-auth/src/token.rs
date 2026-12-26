@@ -7,9 +7,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{error::Result, Error};
 
-struct Keys {
-    encoding: EncodingKey,
-    decoding: DecodingKey,
+pub(crate) struct Keys {
+    pub(crate) encoding: EncodingKey,
+    pub(crate) decoding: DecodingKey,
 }
 
 impl Keys {

@@ -1,5 +1,7 @@
 pub mod change_password;
 pub mod cleanup;
+#[cfg(feature = "mcp")]
+pub mod create_mcp_token;
 pub mod create_user;
 pub mod upload;
 

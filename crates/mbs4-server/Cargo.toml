@@ -26,8 +26,7 @@ mbs4-app = { path = "../mbs4-app" }
 mbs4-dal = { path = "../mbs4-dal" }
 mbs4-search = { path = "../mbs4-search" }
 url = { workspace = true }
-rand = { workspace = true }
-humantime = "2.3.0"
+humantime = { workspace = true }
 tower-cookies = { workspace = true }
 tower = { workspace = true }
 futures = { workspace = true }

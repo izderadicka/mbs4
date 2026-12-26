@@ -55,10 +55,10 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 
 **1. Tokens (`crates/mbs4-auth`)**
 - New `mcp.rs`: `McpTokenManager` with issue/validate for access tokens and download links, built on the JWT code in `token.rs`.
-- Move `read_secret` from `crates/mbs4-server/src/run.rs` here as `load_or_create_secret(path)`, because the CLI may run before the server has created `mcp-secret`.
+- New `secret.rs`: `load_or_create_secret(path)`, moved from `crates/mbs4-server/src/run.rs`, because the CLI may run before the server has created `mcp-secret`. The file is created atomically, so the server and the CLI cannot end up with different secrets.
 
 **2. CLI: new `crates/mbs4-cli/src/commands/create_mcp_token.rs`**
-- `create-mcp-token --data-dir … --name notebook --validity "1 year"`. Needs only the data directory, no database or user. Prints only the token to stdout.
+- `create-mcp-token --data-dir … --name notebook --validity "1 year"`. Needs only the data directory, no database or user. Prints only the token to stdout. If it has to create `mcp-secret`, it says on stderr to restart a running server.
 
 **3. Search (`crates/mbs4-search/src/sql.rs`, `normalize_query`)**
 - Keep `*` directly after a word (`tit*`) and drop it anywhere else. `*` alone, `* asimov` and `nada**` are otherwise FTS5 errors. This applies to the web search too.
@@ -95,7 +95,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 |---|---|---|
 | 1 | This document; search: correct handling of `*` | yes |
 | 2 | Text extraction and cache, plus the `mcp` feature flag and CI check | yes |
-| 3 | MCP tokens, `mcp-secret`, `create-mcp-token` | |
+| 3 | MCP tokens, `mcp-secret`, `create-mcp-token` | yes |
 | 4 | `/mcp` endpoint with token layer, IP limits, `search_ebooks`, `get_ebook` | |
 | 5 | `read_ebook_text`, `find_in_ebook` | |
 | 6 | Signed download links, README | |
