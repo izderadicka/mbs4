@@ -118,6 +118,11 @@ impl Env {
             .id
     }
 
+    async fn text(&self, ebook_id: i64) -> String {
+        let texts = self.state.texts();
+        texts.with_text(ebook_id, str::to_string).await.unwrap()
+    }
+
     async fn search_ids(&self, query: &str) -> Vec<i64> {
         let result = self.call("search_ebooks", json!({"query": query})).await;
         let ebooks = result["ebooks"].as_array().unwrap();
@@ -180,6 +185,7 @@ async fn test_rest_api_refuses_mcp_token() {
 async fn test_mcp_client_ip_limits() {
     let env = Env::with_config("test_mcp_client_ip_limits", |args| {
         args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+        args.mcp_trusted_proxies = "127.0.0.1".parse().unwrap();
     })
     .await;
     let request = |forwarded: &str| {
@@ -199,6 +205,26 @@ async fn test_mcp_client_ip_limits() {
     // Rest of the server is not limited
     let health = Client::new().get(env.url("health"));
     assert_eq!(status(health).await, StatusCode::OK);
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_forwarded_header_needs_configured_proxy() {
+    for (index, proxies) in [None, Some("192.168.0.0/16")].into_iter().enumerate() {
+        let name = format!("test_mcp_forwarded_header_needs_configured_proxy_{index}");
+        let env = Env::with_config(&name, |args| {
+            args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+            if let Some(proxies) = proxies {
+                args.mcp_trusted_proxies = proxies.parse().unwrap();
+            }
+        })
+        .await;
+        let request = env
+            .list_tools()
+            .bearer_auth(&env.mcp_token)
+            .header("X-Forwarded-For", "192.168.1.5");
+        assert_eq!(status(request).await, StatusCode::FORBIDDEN, "{proxies:?}");
+    }
 }
 
 #[tokio::test]
@@ -375,7 +401,7 @@ async fn test_mcp_ebook_sources() {
 async fn test_mcp_read_whole_ebook() {
     let env = Env::new("test_mcp_read_whole_ebook").await;
     let id = env.upload(HOLMES, "Holmes.epub").await;
-    let expected = env.state.texts().ebook_text(id).await.unwrap().text;
+    let expected = env.text(id).await;
 
     let first = env.call("read_ebook_text", json!({"ebook_id": id})).await;
     let total_chars = first["total_chars"].as_u64().unwrap() as usize;
@@ -542,7 +568,7 @@ async fn test_mcp_download_text_and_original() {
             .starts_with(env.url("mcp-download/").as_str())
     );
     assert!(link["file_name"].as_str().unwrap().ends_with(".md"));
-    let text = env.state.texts().ebook_text(id).await.unwrap().text;
+    let text = env.text(id).await;
     assert_eq!(download(&link).await, text.as_bytes());
 
     let link = get_link(json!({"ebook_id": id, "kind": "original"})).await;
@@ -588,6 +614,63 @@ async fn test_mcp_download_text_and_original() {
 
 #[tokio::test]
 #[traced_test]
+async fn test_mcp_download_link_ends_with_source_change() {
+    let env = Env::new("test_mcp_download_link_ends_with_source_change").await;
+    let id = env.upload_bytes("old.txt", b"old notes").await;
+    let get_link = async |kind: &str| {
+        let arguments = json!({"ebook_id": id, "kind": kind});
+        env.call("get_ebook_download_link", arguments).await
+    };
+    let old_links = [get_link("text").await, get_link("original").await];
+    for link in &old_links {
+        assert_eq!(download(link).await, b"old notes");
+    }
+
+    // The file is replaced, everything else including the hash stays the same
+    let detail = env.call("get_ebook", json!({"ebook_id": id})).await;
+    let source_url = env.url(&format!("api/source/{}", detail["sources"][0]["id"]));
+    let response = env.client.get(source_url.clone()).send().await.unwrap();
+    let mut source: Value = response.json().await.unwrap();
+    source["location"] = json!("č.txt");
+    let books = env.guard.path().join("ebooks/books");
+    std::fs::write(books.join("č.txt"), b"new notes").unwrap();
+    let request = env.client.put(source_url).json(&source);
+    assert!(status(request).await.is_success());
+
+    let assert_old_links_do_not_work = async || {
+        for link in &old_links {
+            let request = Client::new().get(link["url"].as_str().unwrap());
+            assert_eq!(status(request).await, StatusCode::NOT_FOUND);
+        }
+    };
+    assert_old_links_do_not_work().await;
+    assert_eq!(env.text(id).await, "new notes");
+    assert_old_links_do_not_work().await;
+    for (kind, file_name, disposition) in [
+        (
+            "text",
+            "č.md",
+            "filename=\"_.md\"; filename*=UTF-8''%C4%8D.md",
+        ),
+        (
+            "original",
+            "č.txt",
+            "filename=\"_.txt\"; filename*=UTF-8''%C4%8D.txt",
+        ),
+    ] {
+        let link = get_link(kind).await;
+        assert_eq!(link["file_name"], file_name);
+        let response = reqwest::get(link["url"].as_str().unwrap()).await.unwrap();
+        assert_eq!(
+            response.headers()["content-disposition"],
+            format!("attachment; {disposition}")
+        );
+        assert_eq!(response.bytes().await.unwrap(), "new notes");
+    }
+}
+
+#[tokio::test]
+#[traced_test]
 async fn test_mcp_download_refuses_other_tokens() {
     let env = Env::new("test_mcp_download_refuses_other_tokens").await;
     let id = env.upload_bytes("notes.txt", b"some notes").await;
@@ -601,7 +684,7 @@ async fn test_mcp_download_refuses_other_tokens() {
     let (header, rest) = token.split_once('.').unwrap();
     let (_, signature) = rest.split_once('.').unwrap();
     let other_link = McpTokenManager::new(&[7; 64])
-        .issue_download(1, DownloadKind::Original)
+        .issue_download(1, 1, DownloadKind::Original)
         .unwrap();
     let other_claim = other_link.split('.').nth(1).unwrap();
     let mcp_jwt = env.mcp_token.strip_prefix("mbs4_mcp_").unwrap();
@@ -625,12 +708,13 @@ async fn test_mcp_download_refuses_other_tokens() {
 async fn test_mcp_download_client_ip_limits() {
     let env = Env::with_config("test_mcp_download_client_ip_limits", |args| {
         args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+        args.mcp_trusted_proxies = "127.0.0.1".parse().unwrap();
     })
     .await;
     // Unknown source, so only an allowed client gets to 404
     let token = McpTokenManager::from_data_dir(env.guard.path())
         .unwrap()
-        .issue_download(999_999, DownloadKind::Text)
+        .issue_download(999_999, 1, DownloadKind::Text)
         .unwrap();
     let request = || Client::new().get(env.url(&format!("mcp-download/{token}")));
     let allowed = request().header("X-Forwarded-For", "192.168.1.5");

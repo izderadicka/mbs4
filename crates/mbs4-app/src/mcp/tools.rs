@@ -315,26 +315,32 @@ impl McpTools {
         &self,
         Parameters(params): Parameters<ReadParams>,
     ) -> Result<Json<EbookPage>, ToolError> {
-        let text = self.ebook_text(params.ebook_id).await?;
         let offset = params.offset.unwrap_or(0);
         let length = params
             .length
             .unwrap_or(DEFAULT_PAGE_LENGTH)
             .clamp(1, MAX_PAGE_LENGTH);
 
-        let total_chars = text.chars().count();
-        if offset >= total_chars {
-            return Err(ToolError::InvalidInput(format!(
-                "Offset is after the end of the text, which has {total_chars} characters"
-            )));
-        }
-        let page = reading::page(&text, offset, length);
-        Ok(Json(EbookPage {
-            text: page.text,
-            total_chars,
-            next_offset: page.next_offset,
-            outline: (offset == 0).then(|| reading::outline(&text)),
-        }))
+        let page = self
+            .state
+            .texts()
+            .with_text(params.ebook_id, move |text| {
+                let total_chars = text.chars().count();
+                if offset >= total_chars {
+                    return Err(ToolError::InvalidInput(format!(
+                        "Offset is after the end of the text, which has {total_chars} characters"
+                    )));
+                }
+                let page = reading::page(text, offset, length);
+                Ok(EbookPage {
+                    text: page.text,
+                    total_chars,
+                    next_offset: page.next_offset,
+                    outline: (offset == 0).then(|| reading::outline(text)),
+                })
+            })
+            .await??;
+        Ok(Json(page))
     }
 
     /// Find a phrase in the text of an ebook and return passages around it. Use read_ebook_text
@@ -355,15 +361,18 @@ impl McpTools {
                 "Phrase is longer than {MAX_QUERY_LENGTH} characters"
             )));
         }
-        let text = self.ebook_text(params.ebook_id).await?;
         let limit = params
             .limit
             .unwrap_or(DEFAULT_FIND_LIMIT)
             .clamp(1, MAX_FIND_LIMIT);
-        let matches =
-            tokio::task::spawn_blocking(move || reading::find(&text, &params.phrase, limit))
-                .await?
-                .ok_or_else(|| ToolError::InvalidInput("Phrase is empty".into()))?;
+        let matches = self
+            .state
+            .texts()
+            .with_text(params.ebook_id, move |text| {
+                reading::find(text, &params.phrase, limit)
+            })
+            .await?
+            .ok_or_else(|| ToolError::InvalidInput("Phrase is empty".into()))?;
         Ok(Json(FoundPassages {
             total_matches: matches.total,
             passages: matches.passages,
@@ -384,39 +393,43 @@ impl McpTools {
         Parameters(params): Parameters<DownloadParams>,
     ) -> Result<Json<DownloadLink>, ToolError> {
         let sources = SourceRepository::new(self.state.pool().clone());
-        let (source_id, kind, location, size) = match params.kind {
+        let (source, kind, size) = match params.kind {
             FileKind::Text => {
                 if params.source_id.is_some() {
                     return Err(ToolError::InvalidInput(
                         "source_id can be used only with kind original".into(),
                     ));
                 }
-                let text = self.state.texts().ebook_text(params.ebook_id).await?;
+                let text = self.state.texts().cached_text(params.ebook_id).await?;
                 let source = sources.get(text.source_id).await?;
-                let size = text.text.len() as i64;
-                (source.id, DownloadKind::Text, source.location, size)
+                let file = tokio::fs::metadata(&text.path)
+                    .await
+                    .map_err(|e| ToolError::Internal(e.into()))?;
+                (source, DownloadKind::Text, file.len() as i64)
             }
             FileKind::Original => {
                 EbookRepository::new(self.state.pool().clone())
                     .get(params.ebook_id)
                     .await?;
-                let sources = sources.list_for_ebook(params.ebook_id).await?;
-                let source = match params.source_id {
-                    Some(id) => sources
-                        .iter()
-                        .find(|s| s.id == id)
-                        .ok_or(ToolError::SourceNotFound)?,
-                    None => pick_best_source(&sources)
-                        .or(sources.first())
-                        .ok_or(ToolError::NoFiles)?,
+                let available = sources.list_for_ebook(params.ebook_id).await?;
+                let source_id = match params.source_id {
+                    Some(id) if available.iter().any(|s| s.id == id) => id,
+                    Some(_) => return Err(ToolError::SourceNotFound),
+                    None => {
+                        pick_best_source(&available)
+                            .or(available.first())
+                            .ok_or(ToolError::NoFiles)?
+                            .id
+                    }
                 };
-                let location = source.location.clone();
-                (source.id, DownloadKind::Original, location, source.size)
+                let source = sources.get(source_id).await?;
+                let size = source.size;
+                (source, DownloadKind::Original, size)
             }
         };
         let token = self
             .tokens
-            .issue_download(source_id, kind)
+            .issue_download(source.id, source.version, kind)
             .map_err(|e| ToolError::Internal(e.into()))?;
         let path = self.download_path.trim_matches('/');
         let url = self
@@ -425,14 +438,9 @@ impl McpTools {
             .map_err(ToolError::Internal)?;
         Ok(Json(DownloadLink {
             url: url.into(),
-            file_name: file_name(&location, kind),
+            file_name: file_name(&source.location, kind),
             size,
         }))
-    }
-
-    async fn ebook_text(&self, ebook_id: i64) -> Result<String, ToolError> {
-        let text = self.state.texts().ebook_text(ebook_id).await?;
-        Ok(text.text)
     }
 }
 

@@ -41,18 +41,21 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 - To revoke, delete `mcp-secret` and restart. That invalidates all MCP tokens and download links but no logins. Single tokens cannot be revoked.
 
 **Signed URLs**
-- `GET /mcp-download/{token}`: signed with the second half of `mcp-secret`, so an MCP token cannot act as a link or the reverse. Carries source id, kind and expiry. An invalid or expired link gets 403, a link to a deleted source 404.
+- `GET /mcp-download/{token}`: signed with the second half of `mcp-secret`, so an MCP token cannot act as a link or the reverse. Carries source id and version, kind and expiry. An invalid or expired link gets 403. The version grows with every change of the source, so a link to a changed or deleted source gets 404.
 - The URL starts with `--base-backend-url` (or `--base-url`), which therefore has to be the public address.
 
 **Client IP limits (new server options)**
 - The server runs behind nginx, so the client address comes from `X-Forwarded-For`. nginx appends the address it really saw, so the **right-most** entry is used; entries to its left come from the client and can be forged.
 - `--mcp-allowed-ips` / `MBS4_MCP_ALLOWED_IPS`: comma-separated addresses or CIDR ranges. Empty means no restriction. Applies to `/mcp` and to download links; others get 403.
-- `--mcp-trusted-proxies` / `MBS4_MCP_TRUSTED_PROXIES`: the header is used only when the connection comes from one of these. Default is loopback and private ranges, so nginx on the Docker network works without configuration. Any other connection is judged by its own address. If the right-most entry from a trusted proxy is not an address, the request is refused.
+- `--mcp-trusted-proxies` / `MBS4_MCP_TRUSTED_PROXIES`: the header is used only when the connection comes from one of these. Default is none, so the header cannot be forged unless a proxy is configured. The README describes the setup with Docker. Any other connection is judged by its own address. If the right-most entry from a trusted proxy is not an address, the request is refused.
 - Assumes one proxy in front, as in `docker-compose-template.yml`.
 - The existing `client_ip` in `auth/mod.rs` is not reused, because it takes the left-most entry.
 
 **`Host` check**
 - rmcp by default accepts only requests addressed to `localhost`, so calls to the public host name would be refused. The check protects servers without authentication from malicious web pages (DNS rebinding). Every request here needs a header token, so the check is turned off.
+
+**`Origin` check**
+- The MCP specification asks servers to check `Origin`, also because of DNS rebinding. It is left out for the same reason: `/mcp` ignores cookies, so a web page cannot make an authenticated request without knowing the token.
 
 ## Changes
 
@@ -74,11 +77,12 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 - New `mbs4-app/src/ebook_format/text.rs`, `TextExtractor`, available as `AppState::texts()`:
   - Chooses the source with the existing `pick_best_source`.
   - Runs each extraction in its own task, so a dropped request does not lose the work. Parallel calls for the same source wait for the same task and get its result, including a failure, so retries do not queue up more conversions.
+  - `with_text` gives the cached text to a function in a blocking thread. At most 4 texts are loaded at a time, to limit memory.
   - `.txt` sources skip Calibre: UTF-8 if valid, otherwise windows-1250 (`encoding_rs`). Calibre's current path always assumes windows-1250, which garbles UTF-8 files.
 - Delete the cached text, best effort, wherever a source is changed or deleted: REST source update and delete, ebook delete, CLI `cleanup`. The database is changed first, then the text is deleted. An extraction writes its text first, then checks that the source is unchanged. So whichever comes last removes a stale text, without locks. This stays compiled without the feature, so old files are still cleaned up.
 
 **5. MCP module: new `crates/mbs4-app/src/mcp/`**
-- `mod.rs` (service and router), `tools.rs` (handlers and DTOs), `reading.rs` (pure functions over the text: slicing by characters, Markdown heading outline, phrase search), `auth.rs` (token layer and IP limits), `download.rs` (signed links, served by the existing `store::download::download_file` as an attachment).
+- `mod.rs` (service and router), `tools.rs` (handlers and DTOs), `reading.rs` (pure functions over the text: slicing by characters, Markdown heading outline, phrase search, which goes through the text once and keeps only the last characters), `auth.rs` (token layer and IP limits), `download.rs` (signed links, served by the existing `store::download::download_file` as an attachment).
 - `rmcp` 3.17 with `server`, `macros`, `transport-streamable-http-server`; `with_legacy_session_mode(false)`, `with_json_response(true)`, `NeverSessionManager`, cancellation from `state.shutdown_signal()`.
 - Search uses `state.search()`, then `EbookRepository::get` for language, skipping stale index entries.
 - Tools return `ToolError` (`error.rs`), which the agent gets as a short message without internal details; the details are logged.
@@ -101,6 +105,7 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses). All tools ar
 | 4 | `/mcp` endpoint with token layer, IP limits, `search_ebooks`, `get_ebook` | yes |
 | 5 | `read_ebook_text`, `find_in_ebook` | yes |
 | 6 | Signed download links, README | yes |
+| 7 | Fixes from the review in issue #30 | yes |
 
 For each PR:
 1. Tests are written with the change. Formatting, clippy and the full workspace tests pass locally, with and without `mcp`.
@@ -108,7 +113,7 @@ For each PR:
 3. Wait for the Codex review on GitHub. Fix valid findings, reply to disputed ones, and wait again for CI and review after pushing fixes.
 4. The maintainer merges once CI is green and the review is resolved. The next PR starts from the updated `feature/mcp`.
 
-After PR 6, a final PR takes `feature/mcp` into `master`, with the same checks. `master` is merged into the feature branch whenever it moves.
+After PR 7, a final PR takes `feature/mcp` into `master`, with the same checks. `master` is merged into the feature branch whenever it moves.
 
 ## Known limits
 

@@ -143,8 +143,8 @@ pub struct ServerConfig {
     #[arg(
         long,
         env = "MBS4_MCP_TRUSTED_PROXIES",
-        default_value = "127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7",
-        help = "Comma-separated IP addresses or ranges of reverse proxies, whose X-Forwarded-For header is used for --mcp-allowed-ips"
+        default_value = "",
+        help = "Comma-separated IP addresses or ranges of reverse proxies, whose X-Forwarded-For header is used for --mcp-allowed-ips; if empty, the header is ignored"
     )]
     pub mcp_trusted_proxies: IpRanges,
 }
