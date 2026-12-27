@@ -44,12 +44,6 @@ impl From<TextError> for ToolError {
     }
 }
 
-impl From<tokio::task::JoinError> for ToolError {
-    fn from(e: tokio::task::JoinError) -> Self {
-        ToolError::Internal(e.into())
-    }
-}
-
 impl IntoContents for ToolError {
     fn into_contents(self) -> Vec<ContentBlock> {
         if let ToolError::Internal(e) = &self {

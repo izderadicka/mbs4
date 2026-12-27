@@ -315,26 +315,32 @@ impl McpTools {
         &self,
         Parameters(params): Parameters<ReadParams>,
     ) -> Result<Json<EbookPage>, ToolError> {
-        let text = self.ebook_text(params.ebook_id).await?;
         let offset = params.offset.unwrap_or(0);
         let length = params
             .length
             .unwrap_or(DEFAULT_PAGE_LENGTH)
             .clamp(1, MAX_PAGE_LENGTH);
 
-        let total_chars = text.chars().count();
-        if offset >= total_chars {
-            return Err(ToolError::InvalidInput(format!(
-                "Offset is after the end of the text, which has {total_chars} characters"
-            )));
-        }
-        let page = reading::page(&text, offset, length);
-        Ok(Json(EbookPage {
-            text: page.text,
-            total_chars,
-            next_offset: page.next_offset,
-            outline: (offset == 0).then(|| reading::outline(&text)),
-        }))
+        let page = self
+            .state
+            .texts()
+            .with_text(params.ebook_id, move |text| {
+                let total_chars = text.chars().count();
+                if offset >= total_chars {
+                    return Err(ToolError::InvalidInput(format!(
+                        "Offset is after the end of the text, which has {total_chars} characters"
+                    )));
+                }
+                let page = reading::page(text, offset, length);
+                Ok(EbookPage {
+                    text: page.text,
+                    total_chars,
+                    next_offset: page.next_offset,
+                    outline: (offset == 0).then(|| reading::outline(text)),
+                })
+            })
+            .await??;
+        Ok(Json(page))
     }
 
     /// Find a phrase in the text of an ebook and return passages around it. Use read_ebook_text
@@ -355,15 +361,18 @@ impl McpTools {
                 "Phrase is longer than {MAX_QUERY_LENGTH} characters"
             )));
         }
-        let text = self.ebook_text(params.ebook_id).await?;
         let limit = params
             .limit
             .unwrap_or(DEFAULT_FIND_LIMIT)
             .clamp(1, MAX_FIND_LIMIT);
-        let matches =
-            tokio::task::spawn_blocking(move || reading::find(&text, &params.phrase, limit))
-                .await?
-                .ok_or_else(|| ToolError::InvalidInput("Phrase is empty".into()))?;
+        let matches = self
+            .state
+            .texts()
+            .with_text(params.ebook_id, move |text| {
+                reading::find(text, &params.phrase, limit)
+            })
+            .await?
+            .ok_or_else(|| ToolError::InvalidInput("Phrase is empty".into()))?;
         Ok(Json(FoundPassages {
             total_matches: matches.total,
             passages: matches.passages,
@@ -391,9 +400,12 @@ impl McpTools {
                         "source_id can be used only with kind original".into(),
                     ));
                 }
-                let text = self.state.texts().ebook_text(params.ebook_id).await?;
+                let text = self.state.texts().cached_text(params.ebook_id).await?;
                 let source = sources.get(text.source_id).await?;
-                let size = text.text.len() as i64;
+                let file = tokio::fs::metadata(&text.path)
+                    .await
+                    .map_err(|e| ToolError::Internal(e.into()))?;
+                let size = file.len() as i64;
                 (source.id, DownloadKind::Text, source.location, size)
             }
             FileKind::Original => {
@@ -428,11 +440,6 @@ impl McpTools {
             file_name: file_name(&location, kind),
             size,
         }))
-    }
-
-    async fn ebook_text(&self, ebook_id: i64) -> Result<String, ToolError> {
-        let text = self.state.texts().ebook_text(ebook_id).await?;
-        Ok(text.text)
     }
 }
 

@@ -118,6 +118,11 @@ impl Env {
             .id
     }
 
+    async fn text(&self, ebook_id: i64) -> String {
+        let texts = self.state.texts();
+        texts.with_text(ebook_id, str::to_string).await.unwrap()
+    }
+
     async fn search_ids(&self, query: &str) -> Vec<i64> {
         let result = self.call("search_ebooks", json!({"query": query})).await;
         let ebooks = result["ebooks"].as_array().unwrap();
@@ -375,7 +380,7 @@ async fn test_mcp_ebook_sources() {
 async fn test_mcp_read_whole_ebook() {
     let env = Env::new("test_mcp_read_whole_ebook").await;
     let id = env.upload(HOLMES, "Holmes.epub").await;
-    let expected = env.state.texts().ebook_text(id).await.unwrap().text;
+    let expected = env.text(id).await;
 
     let first = env.call("read_ebook_text", json!({"ebook_id": id})).await;
     let total_chars = first["total_chars"].as_u64().unwrap() as usize;
@@ -542,7 +547,7 @@ async fn test_mcp_download_text_and_original() {
             .starts_with(env.url("mcp-download/").as_str())
     );
     assert!(link["file_name"].as_str().unwrap().ends_with(".md"));
-    let text = env.state.texts().ebook_text(id).await.unwrap().text;
+    let text = env.text(id).await;
     assert_eq!(download(&link).await, text.as_bytes());
 
     let link = get_link(json!({"ebook_id": id, "kind": "original"})).await;

@@ -1,4 +1,11 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use mbs4_app::{
     ebook_format::text::{TextError, TextExtractor},
@@ -79,6 +86,10 @@ impl Env {
         self.state.texts()
     }
 
+    async fn text(&self, ebook_id: i64) -> Result<String, TextError> {
+        self.texts().with_text(ebook_id, str::to_string).await
+    }
+
     fn cached_file(&self, source: &Source) -> std::path::PathBuf {
         self.guard
             .path()
@@ -125,18 +136,14 @@ async fn test_text_is_extracted_once_and_cached() {
     let env = Env::new("test_text_cached").await;
     let (ebook, source) = env.upload(HOLMES, "Holmes").await;
 
-    let (first, second) = tokio::join!(
-        env.texts().ebook_text(ebook.id),
-        env.texts().ebook_text(ebook.id)
-    );
+    let (first, second) = tokio::join!(env.text(ebook.id), env.text(ebook.id));
     let (first, second) = (first.unwrap(), second.unwrap());
-    assert_eq!(first.source_id, source.id);
-    assert!(first.text.contains("# The Adventures of Sherlock Holmes"));
-    assert_eq!(first.text, second.text);
+    assert!(first.contains("# The Adventures of Sherlock Holmes"));
+    assert_eq!(first, second);
     assert!(env.cached_file(&source).exists());
 
-    let cached = env.texts().ebook_text(ebook.id).await.unwrap();
-    assert_eq!(cached.text, first.text);
+    let cached = env.text(ebook.id).await.unwrap();
+    assert_eq!(cached, first);
     env.assert_extractions(1).await;
 
     let conversions = env.get(&format!("api/ebook/{}/conversion", ebook.id)).await;
@@ -150,11 +157,30 @@ async fn test_extraction_continues_after_caller_stops_waiting() {
     let (ebook, _source) = env.upload(HOLMES, "Holmes").await;
 
     let impatient = env.texts().clone().with_wait(Duration::ZERO);
-    let result = impatient.ebook_text(ebook.id).await;
+    let result = impatient.with_text(ebook.id, str::to_string).await;
     assert!(matches!(result, Err(TextError::InProgress)), "{result:?}");
 
-    env.texts().ebook_text(ebook.id).await.unwrap();
+    env.text(ebook.id).await.unwrap();
     env.assert_extractions(1).await;
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_number_of_loaded_texts_is_limited() {
+    let env = Env::new("test_text_limit").await;
+    let (ebook, _source) = env.upload_bytes("notes.txt", b"notes").await;
+    let loaded = Arc::new(AtomicUsize::new(0));
+    let requests = (0..12).map(|_| {
+        let loaded = loaded.clone();
+        env.texts().with_text(ebook.id, move |_| {
+            let now = loaded.fetch_add(1, Ordering::SeqCst) + 1;
+            std::thread::sleep(Duration::from_millis(50));
+            loaded.fetch_sub(1, Ordering::SeqCst);
+            now
+        })
+    });
+    let counts = futures::future::try_join_all(requests).await.unwrap();
+    assert_eq!(counts.into_iter().max(), Some(4));
 }
 
 #[tokio::test]
@@ -163,13 +189,13 @@ async fn test_cached_text_is_deleted_with_source_or_ebook() {
     let env = Env::new("test_text_deleted").await;
 
     let (ebook, source) = env.upload_bytes("first.txt", b"first").await;
-    env.texts().ebook_text(ebook.id).await.unwrap();
+    env.text(ebook.id).await.unwrap();
     assert!(env.cached_file(&source).exists());
     env.delete(&format!("api/ebook/{}", ebook.id)).await;
     assert!(!env.cached_file(&source).exists());
 
     let (ebook, source) = env.upload_bytes("second.txt", b"second").await;
-    env.texts().ebook_text(ebook.id).await.unwrap();
+    env.text(ebook.id).await.unwrap();
     assert!(env.cached_file(&source).exists());
     env.delete(&format!("api/source/{}", source.id)).await;
     assert!(!env.cached_file(&source).exists());
@@ -181,7 +207,7 @@ async fn test_changed_source_gets_new_text() {
     let env = Env::new("test_text_source_changed").await;
     let (ebook, source) = env.upload_bytes("old.txt", b"old").await;
     let (_, other_source) = env.upload_bytes("new.txt", b"new").await;
-    let text = env.texts().ebook_text(ebook.id).await.unwrap().text;
+    let text = env.text(ebook.id).await.unwrap();
     assert_eq!(text, "old");
 
     let mut payload = serde_json::to_value(&source).unwrap();
@@ -200,7 +226,7 @@ async fn test_changed_source_gets_new_text() {
         .unwrap();
     assert!(response.status().is_success());
 
-    let text = env.texts().ebook_text(ebook.id).await.unwrap().text;
+    let text = env.text(ebook.id).await.unwrap();
     assert_eq!(text, "new");
 }
 
@@ -211,7 +237,7 @@ async fn test_source_deleted_during_extraction_leaves_no_text() {
     let (ebook, source) = env.upload(HOLMES, "Holmes").await;
 
     // only the row is deleted: the extraction still has its file and succeeds
-    let (result, ()) = tokio::join!(env.texts().ebook_text(ebook.id), async {
+    let (result, ()) = tokio::join!(env.text(ebook.id), async {
         tokio::time::sleep(Duration::from_millis(200)).await;
         SourceRepository::new(env.state.pool().clone())
             .delete(source.id)
@@ -234,7 +260,7 @@ async fn test_text_file_in_windows_1250() {
             b"P\xf8\xedli\x9a \x9elu\x9dou\xe8k\xfd k\xf9\xf2",
         )
         .await;
-    let text = env.texts().ebook_text(ebook.id).await.unwrap().text;
+    let text = env.text(ebook.id).await.unwrap();
     assert_eq!(text, "Příliš žluťoučký kůň");
 }
 
@@ -243,7 +269,7 @@ async fn test_text_file_in_windows_1250() {
 async fn test_ebooks_without_text() {
     let env = Env::new("test_text_missing").await;
 
-    let result = env.texts().ebook_text(12345).await;
+    let result = env.text(12345).await;
     assert!(
         matches!(
             result,
@@ -259,7 +285,7 @@ async fn test_ebooks_without_text() {
     let (djvu, _) = env.upload_bytes("scan.djvu", b"AT&TFORM").await;
     let (blank, blank_source) = env.upload_bytes("blank.txt", b" \r\n ").await;
     for ebook in [no_source, djvu, blank] {
-        let result = env.texts().ebook_text(ebook.id).await;
+        let result = env.text(ebook.id).await;
         assert!(
             matches!(result, Err(TextError::NoText)),
             "{}: {result:?}",
@@ -269,7 +295,7 @@ async fn test_ebooks_without_text() {
     assert!(!env.cached_file(&blank_source).exists());
 
     let (corrupt, source) = env.upload_bytes("corrupt.epub", b"not an epub").await;
-    let result = env.texts().ebook_text(corrupt.id).await;
+    let result = env.text(corrupt.id).await;
     assert!(matches!(result, Err(TextError::Failed)), "{result:?}");
     assert!(!env.cached_file(&source).exists());
 }

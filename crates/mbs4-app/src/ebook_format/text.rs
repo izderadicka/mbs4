@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -16,12 +16,14 @@ use mbs4_dal::{
 use mbs4_store::{
     delete_cached_text, file_store::FileStore, text_path, Store as _, StorePrefix, ValidPath,
 };
-use tokio::fs;
+use tokio::{fs, sync::Semaphore, task::spawn_blocking};
 use tracing::error;
 
 use crate::ebook_format::{convertor::Convertor, source_pick::pick_best_source};
 
 const EXTRACTION_WAIT: Duration = Duration::from_secs(45);
+/// Limits memory, a text is several MB in extreme cases.
+const MAX_LOADED_TEXTS: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TextError {
@@ -51,9 +53,9 @@ impl From<ExtractionFailure> for TextError {
 }
 
 #[derive(Debug)]
-pub struct EbookText {
+pub struct CachedText {
     pub source_id: i64,
-    pub text: String,
+    pub path: PathBuf,
 }
 
 type Extraction = Shared<BoxFuture<'static, Result<(), ExtractionFailure>>>;
@@ -65,6 +67,7 @@ pub struct TextExtractor {
     store: FileStore,
     convertor: Convertor,
     running: Arc<Mutex<HashMap<i64, Extraction>>>,
+    loaded: Arc<Semaphore>,
     wait: Duration,
 }
 
@@ -75,6 +78,7 @@ impl TextExtractor {
             store,
             convertor,
             running: Default::default(),
+            loaded: Arc::new(Semaphore::new(MAX_LOADED_TEXTS)),
             wait: EXTRACTION_WAIT,
         }
     }
@@ -85,7 +89,29 @@ impl TextExtractor {
         self
     }
 
-    pub async fn ebook_text(&self, ebook_id: i64) -> Result<EbookText, TextError> {
+    /// Loads text of the ebook and calls `f` with it in a blocking thread.
+    pub async fn with_text<T: Send + 'static>(
+        &self,
+        ebook_id: i64,
+        f: impl FnOnce(&str) -> T + Send + 'static,
+    ) -> Result<T, TextError> {
+        let cached = self.cached_text(ebook_id).await?;
+        let permit = self.loaded.clone().acquire_owned().await;
+        spawn_blocking(move || {
+            // Held here, as the thread continues even if the request is gone
+            let _permit = permit;
+            std::fs::read_to_string(&cached.path).map(|text| f(&text))
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result.map_err(Into::into))
+        .map_err(|e| {
+            error!("Failed to use text of ebook {ebook_id}: {e}");
+            TextError::Failed
+        })
+    }
+
+    pub async fn cached_text(&self, ebook_id: i64) -> Result<CachedText, TextError> {
         EbookRepository::new(self.pool.clone())
             .get(ebook_id)
             .await?;
@@ -99,15 +125,9 @@ impl TextExtractor {
             .await
             .map_err(|_| TextError::InProgress)??;
 
-        let text = fs::read_to_string(self.local_path(&text_path(source.id)))
-            .await
-            .map_err(|e| {
-                error!("Failed to read cached text of source {}: {e}", source.id);
-                TextError::Failed
-            })?;
-        Ok(EbookText {
+        Ok(CachedText {
             source_id: source.id,
-            text,
+            path: self.local_path(&text_path(source.id)),
         })
     }
 
@@ -196,7 +216,7 @@ impl TextExtractor {
         Ok(String::from_utf8_lossy(&text?).into_owned())
     }
 
-    fn local_path(&self, path: &ValidPath) -> std::path::PathBuf {
+    fn local_path(&self, path: &ValidPath) -> PathBuf {
         self.store
             .local_path(path)
             .expect("Current implementation always provides path")
