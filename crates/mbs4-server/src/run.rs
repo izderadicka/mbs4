@@ -1,15 +1,19 @@
-use std::{net::SocketAddr, path::Path};
+use std::net::SocketAddr;
 
 use crate::config::ServerConfig;
 use crate::error::Result;
 use crate::observability::Observability;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
-use axum::{response::IntoResponse, routing::get, Router};
+use axum::{
+    response::IntoResponse,
+    routing::{any, get},
+    Router,
+};
 use mbs4_app::auth::{auth_router, token::TokenLayer};
 use mbs4_app::search::Search;
 use mbs4_app::state::{AppConfig, AppState};
-use mbs4_auth::config::OIDCConfig;
-use tokio::{fs, io::AsyncWriteExt as _, task::spawn_blocking};
+use mbs4_auth::{config::OIDCConfig, secret::load_or_create_secret};
+use tokio::task::spawn_blocking;
 use tower::ServiceBuilder;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -60,7 +64,7 @@ pub async fn run_with_state_and_listener(
     listener: tokio::net::TcpListener,
 ) -> Result<()> {
     let shutdown = state.shutdown_signal().clone();
-    let mut app = main_router(state, &observability);
+    let mut app = main_router(state, &args, &observability)?;
 
     if args.cors {
         app = app.layer(
@@ -132,7 +136,26 @@ fn api_docs() -> utoipa::openapi::OpenApi {
         .nest("/users", mbs4_app::user::api_docs())
 }
 
-fn main_router(state: AppState, observability: &Observability) -> Router<()> {
+/// The server is not an OAuth provider, but the SPA fallback would answer these with index.html
+/// and status 200.
+const OAUTH_DISCOVERY_PATHS: [&str; 6] = [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/{*path}",
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-authorization-server/{*path}",
+    "/.well-known/openid-configuration",
+    "/.well-known/openid-configuration/{*path}",
+];
+
+#[cfg(feature = "mcp")]
+const MCP_DOWNLOAD_PATH: &str = "/mcp-download";
+
+#[cfg_attr(not(feature = "mcp"), allow(unused_variables))]
+fn main_router(
+    state: AppState,
+    args: &ServerConfig,
+    observability: &Observability,
+) -> Result<Router<()>> {
     // Not needed now
     // let session_store = tower_sessions::MemoryStore::default();
     // let session_layer = tower_sessions::SessionManagerLayer::new(session_store)
@@ -181,6 +204,34 @@ fn main_router(state: AppState, observability: &Observability) -> Router<()> {
         .with_state(state.clone())
         // static and public resources
         .route("/health", get(health));
+
+    for path in OAUTH_DISCOVERY_PATHS {
+        router = router.route(path, any(StatusCode::NOT_FOUND));
+    }
+
+    #[cfg(feature = "mcp")]
+    {
+        use std::sync::Arc;
+
+        let tokens = mbs4_auth::mcp::McpTokenManager::from_data_dir(&args.data_dir())?;
+        let tokens = Arc::new(tokens);
+        let ip_filter = Arc::new(args.mcp_ip_filter());
+        router = router
+            .nest(
+                "/mcp",
+                mbs4_app::mcp::router(
+                    state.clone(),
+                    tokens.clone(),
+                    ip_filter.clone(),
+                    MCP_DOWNLOAD_PATH,
+                ),
+            )
+            .nest(
+                MCP_DOWNLOAD_PATH,
+                mbs4_app::mcp::download_router(state.clone(), tokens, ip_filter),
+            )
+            .route("/mcp/.well-known/{*path}", any(StatusCode::NOT_FOUND));
+    }
 
     router = observability.apply(router);
 
@@ -241,10 +292,10 @@ fn main_router(state: AppState, observability: &Observability) -> Router<()> {
         );
     }
 
-    router.layer(SetResponseHeaderLayer::overriding(
+    Ok(router.layer(SetResponseHeaderLayer::overriding(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
-    ))
+    )))
 }
 
 async fn health() -> impl IntoResponse {
@@ -286,8 +337,7 @@ pub async fn build_state(config: &ServerConfig) -> Result<(AppState, Observabili
 
     // Its OK here to block, as it's short and called only on init;
 
-    let secret = read_secret(&data_dir).await?;
-    assert!(secret.len() == 64);
+    let secret = load_or_create_secret(&data_dir.join("secret"))?;
     let tokens =
         mbs4_auth::token::TokenManager::new(&secret[0..32], &secret[32..], config.token_validity);
     let search = Search::new(
@@ -307,35 +357,4 @@ pub async fn build_state(config: &ServerConfig) -> Result<(AppState, Observabili
     )
     .await?;
     Ok((state, observability))
-}
-
-async fn read_secret(data_dir: &Path) -> Result<Vec<u8>, std::io::Error> {
-    let secret_file = data_dir.join("secret");
-
-    let secret = if fs::try_exists(&secret_file).await? {
-        fs::read(&secret_file).await?
-    } else {
-        let random_bytes = rand::random::<[u8; 64]>();
-        #[cfg(unix)]
-        let mut file = {
-            use std::fs::OpenOptions;
-            use std::os::unix::fs::OpenOptionsExt;
-            {
-                // Make sure the file is only accessible by the current user
-                let _f = OpenOptions::new()
-                    .mode(0o600)
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&secret_file)?;
-            }
-            fs::File::options().write(true).open(&secret_file).await?
-        };
-        #[cfg(not(unix))]
-        let mut file = fs::File::create(&secret_file).await?;
-
-        file.write_all(&random_bytes).await?;
-        random_bytes.as_ref().to_vec()
-    };
-    Ok(secret)
 }

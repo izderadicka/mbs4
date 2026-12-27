@@ -158,6 +158,25 @@ impl Calibre {
         path: impl AsRef<Path>,
         format_ext: &str,
     ) -> anyhow::Result<PathBuf> {
+        self.convert_with_args(path, format_ext, &[]).await
+    }
+
+    /// Converts to plain text with Markdown headings and unwrapped paragraphs.
+    pub async fn convert_to_text(&self, path: impl AsRef<Path>) -> anyhow::Result<PathBuf> {
+        self.convert_with_args(
+            path,
+            "txt",
+            &["--txt-output-formatting=markdown", "--max-line-length=0"],
+        )
+        .await
+    }
+
+    async fn convert_with_args(
+        &self,
+        path: impl AsRef<Path>,
+        format_ext: &str,
+        extra_args: &[&str],
+    ) -> anyhow::Result<PathBuf> {
         let mut path: PathBuf = path.as_ref().into();
         let needs_preconv = path
             .extension()
@@ -177,7 +196,7 @@ impl Calibre {
             None
         };
 
-        let res = convert(path, format_ext).await;
+        let res = convert(path, format_ext, extra_args).await;
 
         if let Some(tmp_dir) = tmp_dir {
             tokio::fs::remove_dir_all(&tmp_dir)
@@ -219,7 +238,11 @@ async fn extract_metadata(
     Ok(meta)
 }
 
-async fn convert(path: impl AsRef<Path>, format_ext: &str) -> anyhow::Result<PathBuf> {
+async fn convert(
+    path: impl AsRef<Path>,
+    format_ext: &str,
+    extra_args: &[&str],
+) -> anyhow::Result<PathBuf> {
     let path = path.as_ref();
     let mut cmd = Command::new(EBOOK_CONVERT_PROGRAM);
     let output_file = std::env::temp_dir().join(format!(
@@ -228,7 +251,10 @@ async fn convert(path: impl AsRef<Path>, format_ext: &str) -> anyhow::Result<Pat
         format_ext
     ));
 
-    cmd.arg(path).arg(&output_file).stdin(Stdio::null());
+    cmd.arg(path)
+        .arg(&output_file)
+        .args(extra_args)
+        .stdin(Stdio::null());
 
     // Some extra params
     if format_ext == "epub" {
@@ -286,8 +312,22 @@ mod tests {
     #[tokio::test]
     async fn test_convert() {
         let path = "../../test-data/samples/Holmes.epub";
-        let converted = convert(path, "mobi").await.unwrap();
+        let converted = convert(path, "mobi", &[]).await.unwrap();
         assert!(converted.exists());
         tokio::fs::remove_file(&converted).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_convert_to_text() {
+        let calibre = Calibre::new(1).await.unwrap();
+        let converted = calibre
+            .convert_to_text("../../test-data/samples/Holmes.epub")
+            .await
+            .unwrap();
+        let text = tokio::fs::read_to_string(&converted).await.unwrap();
+        tokio::fs::remove_file(&converted).await.unwrap();
+
+        assert!(text.contains("\n# The Adventures of Sherlock Holmes"));
+        assert!(text.lines().any(|line| line.len() > 500));
     }
 }

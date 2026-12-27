@@ -27,6 +27,7 @@ Web client (Typescript/Svelte5 SPA) [mbs4-client](https://github.com/izderadicka
 - search
 - server-sent events for background operations
 - optional OpenAPI / Swagger UI
+- optional MCP endpoint, so AI agents can search the library and read ebooks
 
 
 ## Tech stack
@@ -73,6 +74,73 @@ cargo run -p mbs4-cli -- create-user \
 ```
 
 You can use `--help` on the server and CLI commands for the rest.
+
+## AI agents (MCP)
+
+AI agents can use the library through an [MCP](https://modelcontextprotocol.io) endpoint at `/mcp`. An agent can check whether you have a given book, read it page by page, find passages in it, or download it, and then discuss it with you. All tools are read-only.
+
+### Connect an agent
+
+1. Set the public address of the server with `--base-url` (or `MBS4_BASE_URL`), e.g. `https://your.host.name`. Download links start with it, and the default `http://localhost:3000` works only on the same computer. If the server has a different address than the web client, set also `--base-backend-url`.
+
+2. Create a token. It is valid only for MCP and is not tied to any user:
+
+   ```bash
+   cargo run -p mbs4-cli -- create-mcp-token --data-dir ./data --name notebook --validity "1 year"
+   ```
+
+   or in Docker:
+
+   ```bash
+   docker exec mbs4 mbs4-cli create-mcp-token --data-dir /data --name notebook
+   ```
+
+   If the command says that it is creating a new MCP secret, restart the server.
+
+3. Add the server to your agent, e.g. to Claude Code:
+
+   ```bash
+   claude mcp add --transport http mbs4 https://your.host.name/mcp --header "Authorization: Bearer mbs4_mcp_..."
+   ```
+
+Anybody with the token can read the whole library, so use https. A single token cannot be revoked. To revoke all of them, delete the file `mcp-secret` in the data directory and restart the server. User logins are not affected.
+
+Download links are valid for 15 minutes and work without the token.
+
+### Limit access by IP address
+
+`--mcp-allowed-ips` (or `MBS4_MCP_ALLOWED_IPS`) limits MCP and its download links to given addresses or ranges, e.g. `192.168.1.0/24,2001:db8::/32`. Without it there is no limit.
+
+Behind a reverse proxy, all connections come from the proxy, so the server has to be told to trust its `X-Forwarded-For` header. Set `--mcp-trusted-proxies` (or `MBS4_MCP_TRUSTED_PROXIES`) to the address or range of the proxy. The client address is then the last one in the header. By default no proxy is trusted and the header is ignored. Only one proxy in front of the server is supported.
+
+With the compose template:
+
+1. Find the range of the network shared with nginx-proxy:
+
+   ```bash
+   docker network inspect proxy --format '{{(index .IPAM.Config 0).Subnet}}'
+   ```
+
+2. Set it in the compose file, together with the allowed clients:
+
+   ```yaml
+   environment:
+     - MBS4_MCP_ALLOWED_IPS=192.168.1.0/24
+     - MBS4_MCP_TRUSTED_PROXIES=172.18.0.0/16
+   ```
+
+3. Remove `ports` from the compose file. A client using the published port 4000 can appear to come from the same network, so it could forge the header.
+
+All containers in that network are trusted too. If you do not want that, give nginx-proxy a fixed address and trust only that address.
+
+### Build without MCP
+
+MCP is the Cargo feature `mcp`, which is on by default. To leave it out, list only the other default features:
+
+```bash
+cargo build -p mbs4-server --no-default-features --features openapi,observability
+cargo build -p mbs4-cli --no-default-features
+```
 
 ## Run locally
 

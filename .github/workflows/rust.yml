@@ -40,6 +40,8 @@ jobs:
       run: cargo fmt --all --check
     - name: Check compilation
       run: cargo check --all --verbose
+    - name: Check compilation without MCP
+      run: cargo check -p mbs4-server -p mbs4-cli --no-default-features --features mbs4-server/openapi,mbs4-server/observability --verbose
     - name: Run unit tests
       run: cargo test --all --exclude mbs4-e2e-tests --verbose
 

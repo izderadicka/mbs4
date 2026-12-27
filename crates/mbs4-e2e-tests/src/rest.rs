@@ -1,8 +1,10 @@
 use anyhow::Result;
+use mbs4_app::{rest_api::ebook::EbookFileInfo, store::rest_api::UploadInfo};
 use mbs4_dal::{
     author::Author, ebook::Ebook, format::Format, genre::Genre, language::Language, series::Series,
+    source::Source,
 };
-use reqwest::Url;
+use reqwest::{Url, multipart};
 use serde_json::json;
 use tracing::info;
 
@@ -106,4 +108,66 @@ where
     let new_ebook: Ebook = serde_json::from_str(&body).unwrap();
 
     Ok(new_ebook)
+}
+
+/// Uploads a file, registers an ebook with the supplied title and authors,
+/// attaches the upload as a source, and returns the new ebook + source.
+pub async fn upload_ebook_with_source(
+    client: &reqwest::Client,
+    base_url: &Url,
+    file_path: &str,
+    file_name: &str,
+    title: &str,
+    authors: &[i64],
+    language_id: i64,
+) -> (Ebook, Source) {
+    let bytes = tokio::fs::read(file_path).await.expect("read sample file");
+    let form = multipart::Form::new().part(
+        "file",
+        multipart::Part::bytes(bytes).file_name(file_name.to_string()),
+    );
+    let upload_url = base_url.join("files/upload/form").unwrap();
+    let res = client
+        .post(upload_url)
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "upload failed: {}", res.status());
+    let upload_info: UploadInfo = res.json().await.unwrap();
+
+    let payload = json!({
+        "title": title,
+        "description": null,
+        "series_id": null,
+        "series_index": null,
+        "language_id": language_id,
+        "authors": authors,
+        "genres": [],
+        "created_by": "test",
+    });
+    let ebook: Ebook = create_ebook(client, base_url, &payload).await.unwrap();
+
+    let source_url = base_url
+        .join(&format!("api/ebook/{}/source", ebook.id))
+        .unwrap();
+    let file_info = EbookFileInfo {
+        uploaded_file: upload_info.final_path,
+        size: upload_info.size,
+        hash: upload_info.hash.clone(),
+        quality: None,
+    };
+    let res = client
+        .post(source_url)
+        .json(&file_info)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        res.status().is_success(),
+        "add source failed: {}",
+        res.status()
+    );
+    let source: Source = res.json().await.unwrap();
+    (ebook, source)
 }

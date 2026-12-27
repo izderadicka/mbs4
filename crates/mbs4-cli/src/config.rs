@@ -2,6 +2,8 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Url;
 use serde_json::json;
 
+#[cfg(feature = "mcp")]
+use crate::commands::create_mcp_token::CreateMcpTokenCmd;
 use crate::commands::{
     change_password::ChangePasswordCmd, cleanup::CleanupCmd, create_user::CreateUserCmd,
     upload::UploadCmd,
@@ -60,6 +62,8 @@ pub enum Command {
     Upload(UploadCmd),
     CreateUser(CreateUserCmd),
     ChangePassword(ChangePasswordCmd),
+    #[cfg(feature = "mcp")]
+    CreateMcpToken(CreateMcpTokenCmd),
 }
 
 impl crate::commands::Executor for Command {
@@ -69,6 +73,8 @@ impl crate::commands::Executor for Command {
             Command::Upload(cmd) => cmd.run().await,
             Command::CreateUser(cmd) => cmd.run().await,
             Command::ChangePassword(cmd) => cmd.run().await,
+            #[cfg(feature = "mcp")]
+            Command::CreateMcpToken(cmd) => cmd.run().await,
         }
     }
 }

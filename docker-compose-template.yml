@@ -22,6 +22,10 @@ services:
       - VIRTUAL_HOST=your.host.name
       - VIRTUAL_PORT=3000
       - LETSENCRYPT_HOST=your.host.name
+      - MBS4_BASE_URL=https://your.host.name
+      # optional IP limit for MCP, see README; needs also removing ports above
+      # - MBS4_MCP_ALLOWED_IPS=192.168.1.0/24
+      # - MBS4_MCP_TRUSTED_PROXIES=172.18.0.0/16
     command: ["--static-dir",  "/client"]
     container_name: mbs4
     networks:
