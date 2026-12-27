@@ -111,9 +111,27 @@ Download links are valid for 15 minutes and work without the token.
 
 `--mcp-allowed-ips` (or `MBS4_MCP_ALLOWED_IPS`) limits MCP and its download links to given addresses or ranges, e.g. `192.168.1.0/24,2001:db8::/32`. Without it there is no limit.
 
-Behind a reverse proxy, the client address is the last one in the `X-Forwarded-For` header. The header is used only for connections from `--mcp-trusted-proxies` (or `MBS4_MCP_TRUSTED_PROXIES`), by default all private and loopback addresses. This works with one proxy in front of the server.
+Behind a reverse proxy, all connections come from the proxy, so the server has to be told to trust its `X-Forwarded-For` header. Set `--mcp-trusted-proxies` (or `MBS4_MCP_TRUSTED_PROXIES`) to the address or range of the proxy. The client address is then the last one in the header. By default no proxy is trusted and the header is ignored. Only one proxy in front of the server is supported.
 
-The compose template also publishes port 4000 directly. Clients using it can go around the proxy and forge the header, so with an IP limit either remove `ports` from the compose file, or set trusted proxies to the address of your proxy only.
+With the compose template:
+
+1. Find the range of the network shared with nginx-proxy:
+
+   ```bash
+   docker network inspect proxy --format '{{(index .IPAM.Config 0).Subnet}}'
+   ```
+
+2. Set it in the compose file, together with the allowed clients:
+
+   ```yaml
+   environment:
+     - MBS4_MCP_ALLOWED_IPS=192.168.1.0/24
+     - MBS4_MCP_TRUSTED_PROXIES=172.18.0.0/16
+   ```
+
+3. Remove `ports` from the compose file. A client using the published port 4000 can appear to come from the same network, so it could forge the header.
+
+All containers in that network are trusted too. If you do not want that, give nginx-proxy a fixed address and trust only that address.
 
 ### Build without MCP
 

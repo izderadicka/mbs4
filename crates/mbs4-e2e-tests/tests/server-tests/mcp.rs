@@ -185,6 +185,7 @@ async fn test_rest_api_refuses_mcp_token() {
 async fn test_mcp_client_ip_limits() {
     let env = Env::with_config("test_mcp_client_ip_limits", |args| {
         args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+        args.mcp_trusted_proxies = "127.0.0.1".parse().unwrap();
     })
     .await;
     let request = |forwarded: &str| {
@@ -204,6 +205,26 @@ async fn test_mcp_client_ip_limits() {
     // Rest of the server is not limited
     let health = Client::new().get(env.url("health"));
     assert_eq!(status(health).await, StatusCode::OK);
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_mcp_forwarded_header_needs_configured_proxy() {
+    for (index, proxies) in [None, Some("192.168.0.0/16")].into_iter().enumerate() {
+        let name = format!("test_mcp_forwarded_header_needs_configured_proxy_{index}");
+        let env = Env::with_config(&name, |args| {
+            args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+            if let Some(proxies) = proxies {
+                args.mcp_trusted_proxies = proxies.parse().unwrap();
+            }
+        })
+        .await;
+        let request = env
+            .list_tools()
+            .bearer_auth(&env.mcp_token)
+            .header("X-Forwarded-For", "192.168.1.5");
+        assert_eq!(status(request).await, StatusCode::FORBIDDEN, "{proxies:?}");
+    }
 }
 
 #[tokio::test]
@@ -669,6 +690,7 @@ async fn test_mcp_download_refuses_other_tokens() {
 async fn test_mcp_download_client_ip_limits() {
     let env = Env::with_config("test_mcp_download_client_ip_limits", |args| {
         args.mcp_allowed_ips = "192.168.1.0/24".parse().unwrap();
+        args.mcp_trusted_proxies = "127.0.0.1".parse().unwrap();
     })
     .await;
     // Unknown source, so only an allowed client gets to 404
