@@ -1,6 +1,6 @@
 # MCP endpoint: design and plan
 
-Status: in progress on the `feature/mcp` branch. See [Development process](#development-process) for what is done.
+Status: done, released in version 0.3.0.
 
 ## Context
 
