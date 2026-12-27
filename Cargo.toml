@@ -20,6 +20,7 @@ time = { version = "0.3", features = ["serde-human-readable", "local-offset"] }
 anyhow = "1.0.101"
 tower-sessions = { version = "0.15.0" }
 url = { version = "2.5.8" }
+percent-encoding = { version = "2.3.2" }
 thiserror = { version = "2.0.18" }
 futures = { version = "0.3.31" }
 tower-cookies = { version = "0.11.0" }

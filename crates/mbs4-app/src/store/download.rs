@@ -6,11 +6,18 @@ use axum::{
 use mbs4_dal::{ebook::EbookRepository, format::FormatRepository};
 use mbs4_store::{error::StoreResult, Store, StorePrefix, ValidPath};
 use mbs4_types::utils::file_ext;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use tokio::fs;
 
 use crate::{error::ApiError, state::AppState};
 
 const NOSNIFF_HEADER: HeaderName = HeaderName::from_static("x-content-type-options");
+/// Characters to encode in the `filename*` parameter (RFC 8187)
+const FILE_NAME_ENCODED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 fn icon_path(icon_id: i64) -> StoreResult<ValidPath> {
     Ok(ValidPath::new(format!("{icon_id}.png"))?.with_prefix(StorePrefix::Icons))
@@ -78,6 +85,25 @@ pub async fn get_icon(
     Ok((StatusCode::OK, headers, body))
 }
 
+/// Value of `Content-Disposition`. Names that cannot be sent as they are get an ASCII fallback
+/// and the exact name in `filename*`.
+pub fn attachment(file_name: &str) -> HeaderValue {
+    let fallback: String = file_name
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' => '_',
+            ' '..='~' => c,
+            _ => '_',
+        })
+        .collect();
+    let mut value = format!("attachment; filename=\"{fallback}\"");
+    if fallback != file_name {
+        let encoded = utf8_percent_encode(file_name, FILE_NAME_ENCODED);
+        value.push_str(&format!("; filename*=UTF-8''{encoded}"));
+    }
+    HeaderValue::from_str(&value).expect("only printable ASCII characters")
+}
+
 pub async fn download_file(
     state: AppState,
     path: ValidPath,
@@ -124,19 +150,8 @@ pub async fn download_file(
     headers.insert(NOSNIFF_HEADER, HeaderValue::from_static("nosniff"));
 
     if as_attachment {
-        if let Some(file_name) = path
-            .as_ref()
-            .split('/')
-            .next_back()
-            .filter(|s| s.chars().all(|c| c.is_ascii() && !c.is_ascii_control()))
-        {
-            headers.insert(
-                http::header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{file_name}\"")
-                    .parse()
-                    .unwrap(), // should be safe as we check ASCII
-            );
-        }
+        let file_name = path.as_ref().rsplit('/').next().unwrap_or_default();
+        headers.insert(http::header::CONTENT_DISPOSITION, attachment(file_name));
     } else {
         // Untrusted files served inline: neutralize any active content even if rendered.
         headers.insert(
@@ -146,4 +161,26 @@ pub async fn download_file(
     }
 
     Ok((StatusCode::OK, headers, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_attachment() {
+        for (name, expected) in [
+            ("a b's (1).txt", "attachment; filename=\"a b's (1).txt\""),
+            (
+                "č.txt",
+                "attachment; filename=\"_.txt\"; filename*=UTF-8''%C4%8D.txt",
+            ),
+            (
+                "a\"; b\\\n*'.txt",
+                "attachment; filename=\"a_; b__*'.txt\"; filename*=UTF-8''a%22%3B%20b%5C%0A%2A%27.txt",
+            ),
+        ] {
+            assert_eq!(attachment(name), expected);
+        }
+    }
 }

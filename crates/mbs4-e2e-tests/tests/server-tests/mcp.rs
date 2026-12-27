@@ -631,9 +631,9 @@ async fn test_mcp_download_link_ends_with_source_change() {
     let source_url = env.url(&format!("api/source/{}", detail["sources"][0]["id"]));
     let response = env.client.get(source_url.clone()).send().await.unwrap();
     let mut source: Value = response.json().await.unwrap();
-    source["location"] = json!("replaced.txt");
+    source["location"] = json!("č.txt");
     let books = env.guard.path().join("ebooks/books");
-    std::fs::write(books.join("replaced.txt"), b"new notes").unwrap();
+    std::fs::write(books.join("č.txt"), b"new notes").unwrap();
     let request = env.client.put(source_url).json(&source);
     assert!(status(request).await.is_success());
 
@@ -646,8 +646,26 @@ async fn test_mcp_download_link_ends_with_source_change() {
     assert_old_links_do_not_work().await;
     assert_eq!(env.text(id).await, "new notes");
     assert_old_links_do_not_work().await;
-    for kind in ["text", "original"] {
-        assert_eq!(download(&get_link(kind).await).await, b"new notes");
+    for (kind, file_name, disposition) in [
+        (
+            "text",
+            "č.md",
+            "filename=\"_.md\"; filename*=UTF-8''%C4%8D.md",
+        ),
+        (
+            "original",
+            "č.txt",
+            "filename=\"_.txt\"; filename*=UTF-8''%C4%8D.txt",
+        ),
+    ] {
+        let link = get_link(kind).await;
+        assert_eq!(link["file_name"], file_name);
+        let response = reqwest::get(link["url"].as_str().unwrap()).await.unwrap();
+        assert_eq!(
+            response.headers()["content-disposition"],
+            format!("attachment; {disposition}")
+        );
+        assert_eq!(response.bytes().await.unwrap(), "new notes");
     }
 }
 
