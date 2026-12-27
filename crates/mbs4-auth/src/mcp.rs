@@ -35,6 +35,8 @@ pub enum DownloadKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadClaim {
     pub source_id: i64,
+    /// Version of the source, so the link does not work after the source is changed
+    pub version: i64,
     pub kind: DownloadKind,
     pub exp: u64,
 }
@@ -75,9 +77,15 @@ impl McpTokenManager {
         verify(&self.access, jwt)
     }
 
-    pub fn issue_download(&self, source_id: i64, kind: DownloadKind) -> Result<String> {
+    pub fn issue_download(
+        &self,
+        source_id: i64,
+        version: i64,
+        kind: DownloadKind,
+    ) -> Result<String> {
         let claim = DownloadClaim {
             source_id,
+            version,
             kind,
             exp: expiry(SystemTime::now(), DOWNLOAD_LINK_VALIDITY)?,
         };
@@ -163,6 +171,7 @@ mod tests {
 
         let claim = DownloadClaim {
             source_id: 1,
+            version: 1,
             kind: DownloadKind::Text,
             exp: 1,
         };
@@ -177,10 +186,11 @@ mod tests {
     #[test]
     fn test_download_token() {
         let token = manager()
-            .issue_download(42, DownloadKind::Original)
+            .issue_download(42, 3, DownloadKind::Original)
             .unwrap();
         let claim = manager().validate_download(&token).unwrap();
         assert_eq!(claim.source_id, 42);
+        assert_eq!(claim.version, 3);
         assert_eq!(claim.kind, DownloadKind::Original);
     }
 
@@ -191,6 +201,7 @@ mod tests {
             label: &'static str,
             iat: u64,
             source_id: i64,
+            version: i64,
             kind: DownloadKind,
             exp: u64,
         }
@@ -198,6 +209,7 @@ mod tests {
             label: "notebook",
             iat: 0,
             source_id: 1,
+            version: 1,
             kind: DownloadKind::Text,
             exp: expiry(SystemTime::now(), HOUR).unwrap(),
         };

@@ -33,6 +33,10 @@ pub(super) async fn download(
     let source = SourceRepository::new(app.pool().clone())
         .get(claim.source_id)
         .await?;
+    if source.version != claim.version {
+        debug!("Source {} was changed after the link was issued", source.id);
+        return Err(ApiError::ResourceNotFound("Linked file".into()));
+    }
     let formats = FormatRepository::new(app.pool().clone());
     match claim.kind {
         DownloadKind::Original => {

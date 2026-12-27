@@ -393,7 +393,7 @@ impl McpTools {
         Parameters(params): Parameters<DownloadParams>,
     ) -> Result<Json<DownloadLink>, ToolError> {
         let sources = SourceRepository::new(self.state.pool().clone());
-        let (source_id, kind, location, size) = match params.kind {
+        let (source, kind, size) = match params.kind {
             FileKind::Text => {
                 if params.source_id.is_some() {
                     return Err(ToolError::InvalidInput(
@@ -405,30 +405,31 @@ impl McpTools {
                 let file = tokio::fs::metadata(&text.path)
                     .await
                     .map_err(|e| ToolError::Internal(e.into()))?;
-                let size = file.len() as i64;
-                (source.id, DownloadKind::Text, source.location, size)
+                (source, DownloadKind::Text, file.len() as i64)
             }
             FileKind::Original => {
                 EbookRepository::new(self.state.pool().clone())
                     .get(params.ebook_id)
                     .await?;
-                let sources = sources.list_for_ebook(params.ebook_id).await?;
-                let source = match params.source_id {
-                    Some(id) => sources
-                        .iter()
-                        .find(|s| s.id == id)
-                        .ok_or(ToolError::SourceNotFound)?,
-                    None => pick_best_source(&sources)
-                        .or(sources.first())
-                        .ok_or(ToolError::NoFiles)?,
+                let available = sources.list_for_ebook(params.ebook_id).await?;
+                let source_id = match params.source_id {
+                    Some(id) if available.iter().any(|s| s.id == id) => id,
+                    Some(_) => return Err(ToolError::SourceNotFound),
+                    None => {
+                        pick_best_source(&available)
+                            .or(available.first())
+                            .ok_or(ToolError::NoFiles)?
+                            .id
+                    }
                 };
-                let location = source.location.clone();
-                (source.id, DownloadKind::Original, location, source.size)
+                let source = sources.get(source_id).await?;
+                let size = source.size;
+                (source, DownloadKind::Original, size)
             }
         };
         let token = self
             .tokens
-            .issue_download(source_id, kind)
+            .issue_download(source.id, source.version, kind)
             .map_err(|e| ToolError::Internal(e.into()))?;
         let path = self.download_path.trim_matches('/');
         let url = self
@@ -437,7 +438,7 @@ impl McpTools {
             .map_err(ToolError::Internal)?;
         Ok(Json(DownloadLink {
             url: url.into(),
-            file_name: file_name(&location, kind),
+            file_name: file_name(&source.location, kind),
             size,
         }))
     }
